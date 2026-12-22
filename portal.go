@@ -376,7 +376,6 @@ var claimRejections = map[string]string{
 	"not_done":             "官网暂未查到任务完成记录",
 	"unavailable":          "任务核验服务暂时不可用",
 	"task_already_claimed": "官网提示已经领过",
-	"checked_in_today":     "今天已签到",
 	"slots_gone":           "今日名额已用尽",
 	"wallet_paused":        "官网已暂停额度发放",
 	"grant_pending":        "上一笔额度正在确认到账，请稍后再试",
@@ -410,6 +409,18 @@ func (s *campusSession) Claim(id string) (ClaimResult, error) {
 	if initial, _ := readInitial(doc); initial != nil {
 		return ClaimResult{}, portalError("需先领取首次额度")
 	}
+	if id == "checkin" {
+		checkin, token, err := readWalletCheckin(doc, walletPanel(doc))
+		if err != nil {
+			return ClaimResult{}, portalError(err.Error())
+		}
+		if checkin != nil {
+			if token == "" {
+				return ClaimResult{}, portalError("签到入口不可用，请刷新")
+			}
+			return s.submitClaim(id, token)
+		}
+	}
 	form := doc.Find("form[data-task]").FilterFunction(func(_ int, f *goquery.Selection) bool {
 		return f.AttrOr("data-task", "") == id
 	})
@@ -440,6 +451,11 @@ func (s *campusSession) submitClaim(id, token string) (ClaimResult, error) {
 	}
 	if json.Unmarshal(resp.body, &result) != nil || result.OK == nil {
 		return ClaimResult{}, portalError("官网响应格式无法识别")
+	}
+	// A different client may have signed in since our last GET. The portal
+	// confirms today's check-in without granting a second reward.
+	if id == "checkin" && result.Reason == "checked_in_today" && (success || !*result.OK) {
+		return ClaimResult{OK: true, Outcome: result.Reason}, nil
 	}
 	if success && *result.OK {
 		amount := strings.Trim(string(result.Amount), "\"")

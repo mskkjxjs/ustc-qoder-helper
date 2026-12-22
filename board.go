@@ -68,7 +68,7 @@ var (
 	boardID       = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
 	claimedTag    = regexp.MustCompile("已领取|已兑换|已领过|今日已领|本周期已领")
 	incompleteTag = regexp.MustCompile("未完成|还没|未签到|未达成")
-	taskState     = regexp.MustCompile(`^(?:今日|今天|本月|本周期)?(?:已完成|未完成|还没签到|未签到|未达成|已领取|已领过|已领|已兑换)$`)
+	taskState     = regexp.MustCompile(`^(?:今日|今天|本月|本周期)?(?:已完成|未完成|还没签到|未签到|已签到|未达成|已领取|已领过|已领|已兑换)$`)
 	taskReward    = regexp.MustCompile(`(?i)\+\s*\d[\d,]*(?:\s*(?:credits?|积分))?\s*$`)
 	quotaPair     = regexp.MustCompile(`(\d[\d,]*(?:\.\d+)?)\s*[/／]\s*(\d[\d,]*(?:\.\d+)?)`)
 	quotaField    = regexp.MustCompile(`席位额度|已领共享额度|总额度已用`)
@@ -221,6 +221,11 @@ func taskStatus(card *goquery.Selection) string {
 	return ""
 }
 
+func taskClaimed(card *goquery.Selection, id, status string) bool {
+	return claimedTag.MatchString(status) || card.ParentsFiltered(".done").Length() > 0 ||
+		id == "checkin" && strings.Contains(status, "已签到")
+}
+
 func taskReason(card *goquery.Selection, status string) string {
 	if reason := boardText(card.Find(".why").First()); reason != "" {
 		return reason
@@ -233,6 +238,8 @@ func taskReason(card *goquery.Selection, status string) string {
 	return ""
 }
 
+var errDuplicateTask = errors.New("发现重复的任务编号，请在官网核对任务")
+
 func parseBoard(body string, now time.Time) (*Board, error) {
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
 	if err != nil {
@@ -242,13 +249,16 @@ func parseBoard(body string, now time.Time) (*Board, error) {
 	board := &Board{Quota: parseQuota(doc), Initial: initial, Tasks: []Task{}}
 	seen := make(map[string]bool)
 	panel := walletPanel(doc)
+	checkin, _, err := readWalletCheckin(doc, panel)
+	if err != nil {
+		return nil, err
+	}
 	if panel.Length() == 1 {
 		board.Wallet = readWallet(panel)
-		slot := panel.Find(".w-checkin")
-		if slot.Length() == 1 && slot.Find("form").Length() == 0 && boardText(slot) == "今日已签到" {
-			board.Tasks = append(board.Tasks, walletCheckin(now, true))
-			seen["checkin"] = true
-		}
+	}
+	if checkin != nil {
+		checkin.Period = periodFor("daily", now)
+		board.Tasks = append(board.Tasks, *checkin)
 	}
 	group := "other"
 	for _, form := range doc.Find(".group, form[data-task]").EachIter() {
@@ -257,19 +267,13 @@ func parseBoard(body string, now time.Time) (*Board, error) {
 			continue
 		}
 		id := form.AttrOr("data-task", "")
-		if !boardID.MatchString(id) {
+		if !boardID.MatchString(id) || id == "checkin" && checkin != nil {
 			continue
 		}
 		if seen[id] {
-			return nil, errors.New("发现重复的任务编号，请在官网核对任务")
+			return nil, errDuplicateTask
 		}
 		seen[id] = true
-		if id == "checkin" && board.Wallet != nil && panel.Find(".w-checkin").HasSelection(form).Length() != 0 {
-			t := walletCheckin(now, false)
-			t.Enabled = submitToken(form) != ""
-			board.Tasks = append(board.Tasks, t)
-			continue
-		}
 		const heading = "h2, h3, h4, h5, h6, [role=heading]"
 		card := formContainer(form, func(row *goquery.Selection) bool { return row.Find(heading).Length() != 0 })
 		title := card.Find(heading).First()
@@ -290,7 +294,7 @@ func parseBoard(body string, now time.Time) (*Board, error) {
 		}
 		status := taskStatus(card)
 		desc := cmp.Or(boardText(card.Find(".desc").First()), boardText(card.ChildrenFiltered("p").First()))
-		claimed := claimedTag.MatchString(status) || card.ParentsFiltered(".done").Length() > 0
+		claimed := taskClaimed(card, id, status)
 		var done *bool
 		incomplete := incompleteTag.MatchString(status)
 		complete := claimed || !incomplete &&

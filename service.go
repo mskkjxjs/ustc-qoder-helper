@@ -23,7 +23,7 @@ func portalError(msg string) error { return userError(msg) }
 type ClaimResult struct {
 	OK      bool
 	Amount  int64
-	Outcome string // A queued reward or a successful check-in without a reward.
+	Outcome string // Queue or check-in status explicitly confirmed by the portal.
 	Reason  string // An explicit refusal, safe to display.
 }
 type session interface {
@@ -510,6 +510,8 @@ func (h *helper) submit(a *Account, s session, id, title string, g Guard, auto b
 			}
 		case "sold_out":
 			a.Message += "，今日名额已用完，未获积分"
+		case "checked_in_today":
+			a.Message = "官网确认今日已签到，无需重复领取"
 		default:
 			if result.Amount > 0 {
 				a.Message += fmt.Sprintf("（+%d）", result.Amount)

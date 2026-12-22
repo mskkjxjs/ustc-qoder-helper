@@ -100,6 +100,83 @@ func TestWalletCheckin(t *testing.T) {
 	}
 }
 
+const dailyCheckinCard = `<div class="task ready" data-cat="daily">
+	<h3>每日签到<span class="amt">+2,000</span></h3>
+	<div class="trow"><span class="tag">今天还没签到</span><span class="tag">限量</span>
+	<form data-task="checkin" data-checkin><input name="csrf" value="test-checkin">
+	<button type="submit">签到领取</button></form></div></div>`
+
+const signedCheckinCard = `<details class="done"><div class="task" data-cat="daily">
+	<h3>每日签到<span class="amt">+2,000</span></h3>
+	<div class="trow"><span class="tag ok">今日已签到</span>
+	<form data-task="checkin"><input name="csrf" value="test-checkin">
+	<button type="submit" disabled>已签到</button></form></div></div></details>`
+
+func TestWalletAndDailyCheckinAreOneTask(t *testing.T) {
+	shortcut := walletPage(walletCheckinForm)
+	receipt := walletPage("<b>今日已签到</b>")
+	for _, tc := range []struct {
+		name, html  string
+		signed, can bool
+	}{
+		{"wallet first", shortcut + dailyCheckinCard, false, true},
+		{"task first", dailyCheckinCard + shortcut, false, true},
+		{"signed", receipt + signedCheckinCard, true, false},
+		{"stale shortcut", shortcut + signedCheckinCard, true, false},
+		{"stale card", receipt + dailyCheckinCard, true, false},
+		{"disabled", shortcut + strings.Replace(dailyCheckinCard, "<button ", "<button disabled ", 1), false, false},
+		{"different tokens", shortcut + strings.Replace(dailyCheckinCard, "test-checkin", "other", 1), false, false},
+		{"missing token", strings.Replace(shortcut, "test-checkin", "", 1) + dailyCheckinCard, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := assess(boardFixture(t, tc.html, campusCard), 85, nil, true, boardTime)
+			task := findTask(b, "checkin")
+			if len(b.Tasks) != 2 || task == nil || task.Title != "每日签到" || task.Amount != "+2,000" ||
+				task.Category != "daily" || task.Period != "2026-01-31" || task.Claimed != tc.signed ||
+				task.Done == nil || *task.Done != tc.signed || task.CanClaim != tc.can || !findTask(b, "wifi").CanClaim {
+				t.Fatalf("incorrect check-in: %+v", task)
+			}
+			calls := 0
+			s := mockPortal(t, Storage{}, func(req *http.Request) (*http.Response, error) {
+				calls++
+				if req.Method != "POST" || req.URL.String() != claimURL || req.PostFormValue("task_id") != "checkin" ||
+					req.PostFormValue("csrf") != "test-checkin" {
+					t.Fatal("wrong check-in request")
+				}
+				return campusReply(200, `{"ok":true,"reason":"saved","amount":2000}`), nil
+			})
+			s.board = tc.html + campusCard
+			result, err := s.Claim("checkin")
+			if tc.can && (err != nil || !result.OK || calls != 1) || !tc.can && (err == nil || calls != 0) {
+				t.Fatalf("unexpected POST count %d, err %v", calls, err)
+			}
+		})
+	}
+}
+
+func TestCheckinStillRejectsAmbiguousDuplicates(t *testing.T) {
+	shortcut := walletPage(walletCheckinForm)
+	for _, html := range []string{
+		shortcut + dailyCheckinCard + dailyCheckinCard,
+		shortcut + strings.Replace(dailyCheckinCard, "daily", "monthly", 1),
+		shortcut + walletCheckinForm,
+		dailyCheckinCard + dailyCheckinCard,
+		walletPage(walletCheckinForm + walletCheckinForm),
+	} {
+		if _, err := parseBoard(html, boardTime); err == nil {
+			t.Fatal("accepted a duplicate outside the wallet/daily pair")
+		}
+		s := mockPortal(t, Storage{}, func(*http.Request) (*http.Response, error) {
+			t.Fatal("submitted ambiguous check-in")
+			return nil, nil
+		})
+		s.board = html
+		if _, err := s.Claim("checkin"); err == nil {
+			t.Fatal("did not reject ambiguous check-in")
+		}
+	}
+}
+
 func TestWalletEligibilityIndependentOfPayout(t *testing.T) {
 	cards := boardCard("wifi", "monthly", "已完成") + boardCard("card", "daily", "今日未完成") +
 		boardCard("pending", "monthly", "本周期已领取")
@@ -160,7 +237,7 @@ func TestEnableRenewalRefusesAmbiguousOrEnabledSwitch(t *testing.T) {
 }
 
 func TestWalletSyncEnablesOnceThenQueuesRewards(t *testing.T) {
-	for _, checkin := range []string{"saved", "sold_out"} {
+	for _, checkin := range []string{"saved", "sold_out", "checked_in_today"} {
 		t.Run(checkin, func(t *testing.T) {
 			settings := defaults()
 			settings.AutoDaily, settings.AutoCheckin, settings.AutoMonthly = true, true, true
@@ -172,8 +249,11 @@ func TestWalletSyncEnablesOnceThenQueuesRewards(t *testing.T) {
 					if req.Method == "GET" && req.URL.String() == boardURL {
 						// Keep returning stale forms to exercise the persistent guards.
 						page := walletPage(walletCheckinForm) + campusCard
+						if checkin != "sold_out" {
+							page += dailyCheckinCard
+						}
 						if enabled {
-							page = enabledWallet(strings.Replace(page, "test-checkin", "fresh-checkin", 1))
+							page = enabledWallet(strings.ReplaceAll(page, "test-checkin", "fresh-checkin"))
 						}
 						return campusReply(200, page), nil
 					}
@@ -197,6 +277,9 @@ func TestWalletSyncEnablesOnceThenQueuesRewards(t *testing.T) {
 						}
 						posts = append(posts, task)
 						if task == "checkin" {
+							if checkin == "checked_in_today" {
+								return campusReply(409, `{"ok":false,"reason":"checked_in_today"}`), nil
+							}
 							return campusReply(200, `{"ok":true,"amount":2000,"reason":"`+checkin+`"}`), nil
 						}
 						return campusReply(200, `{"ok":true,"amount":1000,"reason":"saved"}`), nil
@@ -211,7 +294,7 @@ func TestWalletSyncEnablesOnceThenQueuesRewards(t *testing.T) {
 				t.Fatalf("invalid sequence: %v", posts)
 			}
 			events, _ := json.Marshal(v.Events)
-			want := map[string]string{"saved": "2000 积分待发放", "sold_out": "今日名额已用完"}[checkin]
+			want := map[string]string{"saved": "2000 积分待发放", "sold_out": "今日名额已用完", "checked_in_today": "官网确认今日已签到"}[checkin]
 			if !strings.Contains(string(events), want) || !strings.Contains(string(events), "1000 积分待发放") ||
 				!strings.Contains(string(events), "已开启官网自动续领") {
 				t.Fatal("missing renewal or claim receipt")

@@ -3,7 +3,6 @@ package main
 import (
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/PuerkitoBio/goquery"
 )
@@ -81,17 +80,45 @@ func readWallet(panel *goquery.Selection) *Wallet {
 	return w
 }
 
-// After signing in, the portal replaces the form with a receipt. The
-// neighbouring heading belongs to the payout queue, not the daily task.
-func walletCheckin(now time.Time, signed bool) Task {
-	status := "今日未签到"
+// The wallet shortcut and the daily card submit the same check-in. Resolve
+// all its forms together, both for the snapshot and immediately before POST.
+func readWalletCheckin(doc *goquery.Document, panel *goquery.Selection) (*Task, string, error) {
+	slot := panel.Find(".w-checkin")
+	if panel.Length() != 1 || slot.Length() != 1 {
+		return nil, "", nil
+	}
+	const selector = `form[data-task="checkin"]`
+	shortcut := slot.Find(selector)
+	signed := boardText(slot) == "今日已签到"
+	if shortcut.Length() == 0 && !signed {
+		return nil, "", nil
+	}
+	other := doc.Find(selector).NotSelection(shortcut)
+	if shortcut.Length() > 1 || other.Length() > 1 {
+		return nil, "", errDuplicateTask
+	}
+	t := &Task{ID: "checkin", Title: "每日签到", Category: "daily", Status: "今日未签到"}
+	token := submitToken(shortcut)
+	if other.Length() == 1 {
+		card := other.Closest("[data-cat]")
+		if card.AttrOr("data-cat", "") != "daily" || card.Find("form[data-task]").Length() != 1 ||
+			other.Closest(".wallet, template, [hidden]").Length() != 0 {
+			return nil, "", errDuplicateTask
+		}
+		t.Amount = boardClip(boardText(card.Find(".amt").First()), 32)
+		signed = signed || taskClaimed(card, t.ID, taskStatus(card))
+		// Conflicting controls must not enable an extra submission. Only
+		// the check-in is unavailable; unrelated tasks can still sync.
+		if token != submitToken(other) {
+			token = ""
+			t.Why = "官网签到入口状态不一致，请刷新后核实"
+		}
+	}
 	if signed {
-		status = "今日已签到"
+		t.Status, t.Why, token = "今日已签到", "", ""
 	}
-	return Task{
-		ID: "checkin", Title: "每日签到", Category: "daily", Period: periodFor("daily", now),
-		Status: status, Done: &signed, Claimed: signed,
-	}
+	t.Done, t.Claimed, t.Enabled = &signed, signed, token != ""
+	return t, token, nil
 }
 
 func walletCells(row *goquery.Selection) (string, string, bool) {
