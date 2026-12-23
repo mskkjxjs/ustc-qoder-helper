@@ -1,3 +1,5 @@
+代码都是codex写的，如有问题请联系[https://openai.com/](https://openai.com/) 😤
+
 # USTC Qoder Helper
 
 USTC Qoder Helper 帮你查看[中国科大词元工坊 Qoder](https://tokenworks.ustc.edu.cn/qoder/) 的额度和任务进度，手动或自动领取积分。可部署在 OpenWrt 或其他 Docker 主机上，通过 WebUI 为多个账号分别设置领取规则。
