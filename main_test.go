@@ -13,6 +13,27 @@ import (
 	"testing"
 )
 
+func TestLocalDashboardHost(t *testing.T) {
+	h := localHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}), "127.0.0.1:53701")
+	for host, want := range map[string]int{
+		"127.0.0.1:53701":     http.StatusNoContent,
+		"localhost:53701":     http.StatusNoContent,
+		"127.0.0.1:52426":     http.StatusForbidden,
+		"localhost":           http.StatusForbidden,
+		"other.example:53701": http.StatusForbidden,
+	} {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.Host = host
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Errorf("Host %q got %d, want %d", host, w.Code, want)
+		}
+	}
+}
+
 func TestWebAPI(t *testing.T) {
 	t.Setenv("ENCRYPTION_KEY", "")
 	dir := t.TempDir()

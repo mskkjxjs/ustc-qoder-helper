@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"mime"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -25,7 +26,10 @@ import (
 //go:embed helper/static/*
 var assets embed.FS
 
-const listenAddr = ":52426"
+const (
+	listenAddr = ":52426"
+	localAddr  = "127.0.0.1" + listenAddr
+)
 
 var usernamePattern = regexp.MustCompile("^[A-Za-z0-9._-]{3,64}$")
 var pinPattern = regexp.MustCompile("^[0-9]{4,10}$")
@@ -184,7 +188,7 @@ func (h *helper) handler() http.Handler {
 
 func probe() error {
 	client := http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{}}
-	r, err := client.Get("http://127.0.0.1" + listenAddr + "/healthz")
+	r, err := client.Get("http://" + localAddr + "/healthz")
 	if err != nil {
 		return err
 	}
@@ -195,8 +199,8 @@ func probe() error {
 	return nil
 }
 
-func serve() error {
-	dir := cmp.Or(os.Getenv("DATA_DIR"), "data")
+func serve(ctx context.Context, listener net.Listener, dir string) error {
+	defer listener.Close()
 	if err := initData(dir); err != nil {
 		return err
 	}
@@ -205,8 +209,12 @@ func serve() error {
 		return err
 	}
 	h := newHelper(db, accounts)
-	server := http.Server{Addr: listenAddr, Handler: h.handler(), ReadTimeout: 15 * time.Second, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32768}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	handler := h.handler()
+	if addr, ok := listener.Addr().(*net.TCPAddr); ok && addr.IP.IsLoopback() {
+		handler = localHandler(handler, addr.String())
+	}
+	server := http.Server{Handler: handler, ReadTimeout: 15 * time.Second, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32768}
+	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stopped := make(chan struct{})
 	go func() {
@@ -223,8 +231,8 @@ func serve() error {
 		}
 	}()
 	done := make(chan error, 1)
-	go func() { done <- server.ListenAndServe() }()
-	log.Print("USTC Qoder Helper HTTP " + listenAddr)
+	go func() { done <- server.Serve(listener) }()
+	log.Print("USTC Qoder Helper HTTP " + listener.Addr().String())
 	select {
 	case err := <-done:
 		return err
@@ -240,6 +248,19 @@ func serve() error {
 	}
 }
 
+// The desktop UI has no login of its own. Restrict Host as well as the
+// listening socket so a web origin cannot point its DNS at the local UI.
+func localHandler(next http.Handler, addr string) http.Handler {
+	_, port, _ := net.SplitHostPort(addr)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != addr && r.Host != "localhost:"+port {
+			http.Error(w, "仅限本机访问", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func main() {
 	if len(os.Args) > 1 {
 		if len(os.Args) != 2 || os.Args[1] != "health" {
@@ -250,7 +271,9 @@ func main() {
 		}
 		return
 	}
-	if err := serve(); err != nil {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if err := runApp(ctx); err != nil {
 		log.Fatal(err)
 	}
 }

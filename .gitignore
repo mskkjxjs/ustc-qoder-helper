@@ -25,4 +25,5 @@ master.key
 *.pfx
 *.account
 *.exe
+/rsrc_windows_*.syso
 /ustc-qoder-helper

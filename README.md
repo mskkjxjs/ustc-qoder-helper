@@ -2,11 +2,23 @@
 
 # USTC Qoder Helper
 
-USTC Qoder Helper 帮你查看[中国科大词元工坊 Qoder](https://tokenworks.ustc.edu.cn/qoder/) 的额度和任务进度，手动或自动领取积分。可部署在 OpenWrt 或其他 Docker 主机上，通过 WebUI 为多个账号分别设置领取规则。
+USTC Qoder Helper 帮你查看[中国科大词元工坊 Qoder](https://tokenworks.ustc.edu.cn/qoder/) 的额度和任务进度，手动或自动领取积分。可以在 Windows 托盘运行，也可以部署在 OpenWrt 或其他 Docker 主机上，通过 WebUI 为多个账号分别设置领取规则。
 
 **新版钱包支持先领取、后发放。** 助手会为每个账号开启官网自动续领。签到和领取已完成任务都无需等待使用率达到 85%。积分进入待发放队列，满足条件后由官网按顺序发放。除签到外，校园任务需要你自行完成。
 
 [下载 Compose](https://github.com/mskkjxjs/ustc-qoder-helper/releases/latest/download/compose.yaml) · [镜像仓库](https://github.com/users/mskkjxjs/packages/container/package/ustc-qoder-helper) · [版本与离线包](https://github.com/mskkjxjs/ustc-qoder-helper/releases/latest) · [自动领取](#自动领取) · [自动续领](#自动续领) · [常见问题](#常见问题)
+
+## Windows 托盘版
+
+1. [下载 v0.6.1 Windows x64 免安装版](https://github.com/mskkjxjs/ustc-qoder-helper/releases/download/v0.6.1/ustc-qoder-helper-windows-amd64.exe)，双击 EXE。程序直接进入系统托盘，不弹出命令行窗口或网页。
+2. **单击托盘图标**，默认浏览器会打开任务看板。找不到图标时可展开任务栏右侧的隐藏图标，或再次双击 EXE 打开已有看板。
+3. 关闭网页后定时任务继续运行。要停止助手，右键点击托盘图标，选择「退出」。程序不会添加开机启动项。
+
+网页仅限本机访问，默认地址为 `http://127.0.0.1:52426/`。端口被占用时，程序会选择其他空闲端口，点击托盘图标即可打开正确地址。
+
+账号、设置和密钥默认保存在 `%LOCALAPPDATA%\USTC-Qoder-Helper\data`，与路由器上的容器相互独立。建议同一账号只在一处开启定时检查。升级时先退出助手，再替换 EXE。备份时请复制整个数据目录。
+
+此版本未进行代码签名。可在 [v0.6.1 发布页](https://github.com/mskkjxjs/ustc-qoder-helper/releases/tag/v0.6.1) 核对 EXE 的 SHA-256。[第三方许可声明](docs/windows-notices.txt)
 
 ## 快速部署
 
@@ -78,7 +90,7 @@ grep -F "  compose.yaml" SHA256SUMS | sha256sum -c - &&
 
 ## 添加账号
 
-容器显示 `healthy` 后，在浏览器打开 `http://主机地址:52426`，将「主机地址」换成路由器或 Docker 主机的 IP。
+Windows 用户单击托盘图标打开看板。Docker 用户等容器显示 `healthy` 后，在浏览器打开 `http://主机地址:52426`，将「主机地址」换成路由器或 Docker 主机的 IP。
 
 1. 点击「添加账号」，输入学工号或 GID，填写统一身份认证密码。账号备注选填。
 2. 默认勾选「加密保存密码，登录过期时自动续登」。助手会先复用登录会话，过期后再尝试用已保存的密码登录。未保存密码的账号需要手动重新登录。
@@ -196,12 +208,19 @@ docker compose ps
 
 ## 本地开发
 
-使用 Go 1.26 或更高版本。WebUI 静态文件嵌入 Go 程序，无需单独构建前端。直接运行时数据写入 `./data`，可通过 `DATA_DIR` 指定其他目录。
+使用 Go 1.26 或更高版本。WebUI 静态文件嵌入 Go 程序，无需单独构建前端。Windows 默认使用上述托盘版数据目录，其他平台直接运行时数据写入 `./data`。可通过 `DATA_DIR` 指定其他目录。
 
 ```sh
 go test ./...
 go vet ./...
 go run .
+```
+
+在 Windows x64 上构建带图标和版本信息的托盘版时，执行以下命令。
+
+```powershell
+go generate .
+go build -trimpath -mod=readonly -buildvcs=false -ldflags="-H=windowsgui -s -w" -o ustc-qoder-helper-windows-amd64.exe .
 ```
 
 Go 测试使用模拟服务，无需真实账号。安装 Python、Playwright 和对应浏览器后，运行 `python tests/ui_smoke.py` 检查桌面和手机布局。测试在 Windows 上默认使用 Edge，在其他平台默认使用 Chromium。
