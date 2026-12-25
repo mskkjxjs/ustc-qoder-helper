@@ -112,9 +112,40 @@ const signedCheckinCard = `<details class="done"><div class="task" data-cat="dai
 	<form data-task="checkin"><input name="csrf" value="test-checkin">
 	<button type="submit" disabled>已签到</button></form></div></div></details>`
 
+// In the pixel theme the balance and shortcut are siblings of the wallet
+// panel. The active queue lives in a dialog alongside the payment history.
+func pixelWallet(checkin string) string {
+	return `<div class="px-balance px-wallet">
+	<div class="px-head"><div><h1>Qoder 当前可用</h1>
+	<div class="px-total"><strong>1,234</strong> Credits</div></div>
+	<div class="w-checkin">` + checkin + `</div></div>
+	<div class="px-used">已用 1,000 / 5,000 <span>20%</span></div>
+	<div class="wallet">
+	<form method="post" action="/qoder/wallet"><input name="csrf" value="test-switch">
+	<button type="submit" role="switch" aria-label="自动续领" aria-checked="true" name="action" value="disable"></button></form>
+	<button class="w-ledger"><span>待发放 <b class="w-sum">6,000</b></span>
+	<span class="px-next"><span>下一笔 签到</span><b>+2,000</b></span></button>
+	<dialog id="wallet-history"><div class="w-body">
+	<div class="w-panel" id="w-paid" hidden><div class="w-item"><span class="w-next">已发放</span><b class="w-value">8,000</b><time>已发放</time></div></div>
+	<div class="w-panel"><div class="w-item"><div><span class="w-next">下一笔</span>签到</div>
+	<b class="w-value">4,000</b><small><span>剩余 2 份</span><span><time>明日到期</time></span></small></div></div>
+	</div></dialog>` + walletTable + `</div></div>`
+}
+
+func TestPixelWalletSummary(t *testing.T) {
+	b := boardFixture(t, pixelWallet(walletCheckinForm), dailyCheckinCard)
+	w := b.Wallet
+	if w == nil || w.AutoRenew == nil || !*w.AutoRenew || w.Available != "1,234" || w.Pending != "6,000" ||
+		w.NextAmount != "2,000" || w.NextExpiry != "明日到期" || b.Quota.Mode != "exact" {
+		t.Fatalf("wrong personal wallet: %+v", w)
+	}
+}
+
 func TestWalletAndDailyCheckinAreOneTask(t *testing.T) {
 	shortcut := walletPage(walletCheckinForm)
 	receipt := walletPage("<b>今日已签到</b>")
+	header := pixelWallet(walletCheckinForm)
+	signedHeader := pixelWallet("<b>今日已签到</b>")
 	for _, tc := range []struct {
 		name, html  string
 		signed, can bool
@@ -127,6 +158,13 @@ func TestWalletAndDailyCheckinAreOneTask(t *testing.T) {
 		{"disabled", shortcut + strings.Replace(dailyCheckinCard, "<button ", "<button disabled ", 1), false, false},
 		{"different tokens", shortcut + strings.Replace(dailyCheckinCard, "test-checkin", "other", 1), false, false},
 		{"missing token", strings.Replace(shortcut, "test-checkin", "", 1) + dailyCheckinCard, false, false},
+		{"header shortcut", header + dailyCheckinCard, false, true},
+		{"header last", dailyCheckinCard + header, false, true},
+		{"signed header", signedHeader + signedCheckinCard, true, false},
+		{"stale header", header + signedCheckinCard, true, false},
+		{"stale daily card", signedHeader + dailyCheckinCard, true, false},
+		{"header mismatch", header + strings.Replace(dailyCheckinCard, "test-checkin", "other", 1), false, false},
+		{"disabled header", strings.Replace(header, "<button ", "<button disabled ", 1) + dailyCheckinCard, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := assess(boardFixture(t, tc.html, campusCard), 85, nil, true, boardTime)
@@ -157,6 +195,10 @@ func TestWalletAndDailyCheckinAreOneTask(t *testing.T) {
 func TestCheckinStillRejectsAmbiguousDuplicates(t *testing.T) {
 	shortcut := walletPage(walletCheckinForm)
 	for _, html := range []string{
+		pixelWallet(walletCheckinForm) + dailyCheckinCard + dailyCheckinCard,
+		strings.Replace(pixelWallet(walletCheckinForm), `class="px-head"`, `class="px-head" hidden`, 1) + dailyCheckinCard,
+		strings.Replace(pixelWallet(walletCheckinForm), `class="px-head"`, `class="px-head" id="px-pool"`, 1) + dailyCheckinCard,
+		strings.Replace(pixelWallet(walletCheckinForm), `class="px-balance px-wallet"`, `class="unrelated"`, 1) + dailyCheckinCard,
 		shortcut + dailyCheckinCard + dailyCheckinCard,
 		shortcut + strings.Replace(dailyCheckinCard, "daily", "monthly", 1),
 		shortcut + walletCheckinForm,

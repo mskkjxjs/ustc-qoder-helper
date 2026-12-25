@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"regexp"
 	"strings"
 
@@ -26,11 +27,23 @@ var (
 	walletMinimum = regexp.MustCompile(`^(?:≥|>=)\s*` + walletPercent)
 )
 
+const outsideWallet = "template, [hidden], form, .task, [data-cat], .pkg, #px-pool"
+
 func walletPanel(doc *goquery.Document) *goquery.Selection {
 	return doc.Find(".wallet").FilterFunction(func(_ int, panel *goquery.Selection) bool {
-		return panel.Closest("template, [hidden], form, .task, [data-cat], .pkg, #px-pool").Length() == 0 &&
+		return panel.Closest(outsideWallet).Length() == 0 &&
 			panel.Find(`#wallet-rules, #wallet-history, form[action="/qoder/wallet"]`).Length() > 0
 	})
+}
+
+// The pixel theme moves the personal balance and check-in above .wallet.
+// Scope that header to the same account panel, never to the shared pool.
+func walletHeader(panel *goquery.Selection) *goquery.Selection {
+	head := panel.Parent().Filter(".px-wallet").ChildrenFiltered(".px-head")
+	if head.Length() != 1 || head.Closest(outsideWallet).Length() != 0 {
+		return head.Slice(0, 0)
+	}
+	return head
 }
 
 // Require the site's explicit enable action and matching switch state. A
@@ -59,11 +72,23 @@ func renewalSwitch(panel *goquery.Selection) (state *bool, token string) {
 func readWallet(panel *goquery.Selection) *Wallet {
 	state, _ := renewalSwitch(panel)
 	next := panel.Find(".w-list .w-item").First()
+	if next.Length() == 0 {
+		next = panel.Find("#wallet-history .w-next").FilterFunction(func(_ int, marker *goquery.Selection) bool {
+			return marker.Closest("[hidden], template, #w-paid, #w-lost").Length() == 0
+		}).Closest(".w-item").First()
+	}
+	// A queued item can cover several installments. Prefer the amount
+	// explicitly labelled as the next payout over the whole item's value.
+	payout := boardText(panel.Find(".w-ledger .px-next b").First())
+	available := boardText(panel.Find(".w-balance b").First())
+	if available == "" {
+		available = boardText(walletHeader(panel).Find(".px-total strong").First())
+	}
 	w := &Wallet{
 		AutoRenew:  state,
-		Available:  boardClip(boardText(panel.Find(".w-balance b").First()), 32),
-		Pending:    boardClip(boardText(panel.Find(".w-list .w-sum").First()), 32),
-		NextAmount: boardClip(boardText(next.Find(".w-value").First()), 32),
+		Available:  boardClip(available, 32),
+		Pending:    boardClip(boardText(panel.Find(".w-list .w-sum, .w-ledger .w-sum").First()), 32),
+		NextAmount: boardClip(cmp.Or(strings.TrimPrefix(payout, "+"), boardText(next.Find(".w-value").First())), 32),
 		NextExpiry: boardClip(boardText(next.Find("time").First()), 60),
 	}
 	var rules []string
@@ -83,8 +108,11 @@ func readWallet(panel *goquery.Selection) *Wallet {
 // The wallet shortcut and the daily card submit the same check-in. Resolve
 // all its forms together, both for the snapshot and immediately before POST.
 func readWalletCheckin(doc *goquery.Document, panel *goquery.Selection) (*Task, string, error) {
-	slot := panel.Find(".w-checkin")
-	if panel.Length() != 1 || slot.Length() != 1 {
+	if panel.Length() != 1 {
+		return nil, "", nil
+	}
+	slot := panel.AddSelection(walletHeader(panel)).Find(".w-checkin")
+	if slot.Length() != 1 || slot.Closest(outsideWallet).Length() != 0 {
 		return nil, "", nil
 	}
 	const selector = `form[data-task="checkin"]`

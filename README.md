@@ -10,7 +10,7 @@ USTC Qoder Helper 帮你查看[中国科大词元工坊 Qoder](https://tokenwork
 
 ## Windows 托盘版
 
-1. [下载 v0.6.1 Windows x64 免安装版](https://github.com/mskkjxjs/ustc-qoder-helper/releases/download/v0.6.1/ustc-qoder-helper-windows-amd64.exe)，双击 EXE。程序直接进入系统托盘，不弹出命令行窗口或网页。
+1. [下载 v0.6.2 Windows x64 免安装版](https://github.com/mskkjxjs/ustc-qoder-helper/releases/download/v0.6.2/ustc-qoder-helper-windows-amd64.exe)，双击 EXE。程序直接进入系统托盘，不弹出命令行窗口或网页。
 2. **单击托盘图标**，默认浏览器会打开任务看板。找不到图标时可展开任务栏右侧的隐藏图标，或再次双击 EXE 打开已有看板。
 3. 关闭网页后定时任务继续运行。要停止助手，右键点击托盘图标，选择「退出」。程序不会添加开机启动项。
 
@@ -18,7 +18,7 @@ USTC Qoder Helper 帮你查看[中国科大词元工坊 Qoder](https://tokenwork
 
 账号、设置和密钥默认保存在 `%LOCALAPPDATA%\USTC-Qoder-Helper\data`，与路由器上的容器相互独立。建议同一账号只在一处开启定时检查。升级时先退出助手，再替换 EXE。备份时请复制整个数据目录。
 
-此版本未进行代码签名。可在 [v0.6.1 发布页](https://github.com/mskkjxjs/ustc-qoder-helper/releases/tag/v0.6.1) 核对 EXE 的 SHA-256。[第三方许可声明](docs/windows-notices.txt)
+此版本未进行代码签名。可在 [v0.6.2 发布页](https://github.com/mskkjxjs/ustc-qoder-helper/releases/tag/v0.6.2) 核对 EXE 的 SHA-256。[第三方许可声明](docs/windows-notices.txt)
 
 ## 快速部署
 
