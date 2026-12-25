@@ -351,6 +351,45 @@ function modal(title, contents, button, callback) {
   };
   form.querySelector("input:not([type=checkbox])")?.focus();
 }
+async function showUpdate() {
+  const releases = "https://github.com/mskkjxjs/ustc-qoder-helper/releases";
+  dialog.innerHTML = `<div class="between"><h2 id="modalTitle">检查更新</h2>
+    <button class="icon" data-do="cancel" aria-label="关闭">${icon("close")}</button></div>
+    <div class="content" aria-live="polite"><p role="status">正在查询 GitHub 最新发布…</p></div>
+    <footer class="release-footer"><a href="${releases}/latest" target="_blank" rel="noopener noreferrer">查看发布页${icon("ext")}</a>
+    <button class="primary" data-do="cancel">完成</button></footer>`;
+  const panel = dialog.querySelector(".content");
+  const link = dialog.querySelector("footer a");
+  if (!dialog.open) dialog.showModal();
+  dialog.scrollTop = 0;
+  try {
+    const u = await api("update");
+    if (!panel.isConnected) return;
+    const titles = {
+      new: "有新版本可用",
+      rebuild: "同版本有更新",
+      current: "已是最新版本",
+      ahead: "当前版本高于最新发布",
+      unverified: "版本号相同，无法核对构建",
+    };
+    const guide = u.platform === "windows"
+      ? "右键单击系统托盘图标，选择「检查更新」，确认后将自动下载并重启。"
+      : "在 DPanel 拉取最新镜像并重新部署，保留原数据目录和密钥。使用 Compose 时依次执行 docker compose pull 和 docker compose up -d。";
+    const notes = String(u.notes || "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/^#{1,6} +/gm, "").replace(/\*\*|`/g, "").replace(/^- /gm, "• ").trim();
+    if (/^\d+\.\d+\.\d+$/.test(u.latest)) link.href = releases + "/tag/v" + u.latest;
+    dialog.querySelector("#modalTitle").textContent = titles[u.status] || "版本信息";
+    panel.innerHTML = `<div class="release-versions two">
+      <div><small>当前版本</small><strong>${h(u.current)}</strong></div>
+      <div><small>最新发布</small><strong>${h(u.latest)}</strong></div></div>
+      <section><h3>更新内容</h3><p class="release-notes">${h(notes || "本次发布未附说明。")}</p></section>
+      <section><h3>如何升级</h3><p>${h(guide)}</p></section>`;
+  } catch (err) {
+    if (!panel.isConnected) return;
+    panel.innerHTML = `<p class="error" role="alert">${h(err.message)}</p>
+      <button class="outline" data-do="update">重新检查</button>`;
+  }
+}
 let countdown;
 function otp(a) {
   clearInterval(countdown);
@@ -436,6 +475,9 @@ document.addEventListener("click", (e) => {
   const { do: action, value } = el.dataset,
     a = current();
   switch (action) {
+    case "update":
+      showUpdate();
+      break;
     case "reveal":
       showEntry(el.getAttribute("aria-pressed") !== "true");
       break;

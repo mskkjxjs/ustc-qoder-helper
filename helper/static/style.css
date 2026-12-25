@@ -357,15 +357,20 @@ nav button:not(:disabled):hover {
   margin-left: auto;
   gap: 18px;
 }
-.toplinks a {
+.toplinks a,
+.update-link {
   font-weight: 400;
   color: var(--sub);
   font-size: 13px;
 }
-.toplinks a:hover {
+.update-link {
+  padding: 7px 4px;
+}
+.toplinks a:hover,
+.update-link:hover {
   color: var(--green);
 }
-.toplinks a svg {
+.toplinks svg {
   width: 15px;
 }
 .layout {
@@ -845,6 +850,40 @@ dialog:has(.claim-options) footer {
 dialog p {
   font-size: 13px;
   overflow-wrap: anywhere;
+}
+.release-versions {
+  background: var(--bg);
+  padding: 13px 16px;
+  border-radius: 12px;
+}
+.release-versions strong {
+  font-size: 19px;
+  display: block;
+}
+.release-versions strong:last-child {
+  color: var(--dark);
+}
+.release-notes {
+  margin-top: 6px;
+  white-space: pre-line;
+  max-height: 32dvh;
+  overflow: auto;
+  line-height: 1.7;
+}
+.release-footer a {
+  margin-right: auto;
+  font-size: 13px;
+}
+@media (max-width: 460px) {
+  .update-link span {
+    display: none;
+  }
+  .toplinks .update-link {
+    width: 32px;
+    height: 32px;
+    background: var(--mint);
+    color: var(--green);
+  }
 }
 dialog footer {
   display: flex;

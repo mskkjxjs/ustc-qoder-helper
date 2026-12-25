@@ -116,10 +116,14 @@ func parseCommand(action, id string, data []byte) (command, bool) {
 	return c, true
 }
 
+func fromUI(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	return r.Header.Get("X-Qoder-UI") == "1" && (origin == "" || origin == "http://"+r.Host || origin == "https://"+r.Host)
+}
+
 func (h *helper) mutate(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
-		if r.Header.Get("X-Qoder-UI") != "1" || origin != "" && origin != "http://"+r.Host && origin != "https://"+r.Host {
+		if !fromUI(r) {
 			fail(w, 403, "请从同一站点操作")
 			return
 		}
@@ -159,6 +163,7 @@ func (h *helper) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, map[string]bool{"ok": true}) })
 	mux.HandleFunc("GET /api/accounts", h.list)
+	mux.HandleFunc("GET /api/update", updateStatus)
 	mux.HandleFunc("POST /api/accounts", h.mutate("add"))
 	mux.HandleFunc("PUT /api/accounts/{id}", h.mutate("settings"))
 	mux.HandleFunc("DELETE /api/accounts/{id}", h.mutate("delete"))

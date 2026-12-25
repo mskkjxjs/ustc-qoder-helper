@@ -39,7 +39,7 @@ jobs:
           version=${GITHUB_REF_NAME#v}
           if [[ "$GITHUB_REF_TYPE" != tag ]]; then version="$GITHUB_SHA"; fi
           [[ "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+|[a-f0-9]{40})$ ]]
-          docker build --provenance=false --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+          docker build --provenance=false --build-arg "SOURCE_REVISION=$GITHUB_SHA" --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.version=$version" \
             --tag "$image:$version" --tag "$image:latest" .
           test "$(docker image inspect --format '{{.Architecture}}' "$image:$version")" = '${{ matrix.arch }}'
@@ -107,6 +107,21 @@ jobs:
           pattern: docker-*
           path: release
           merge-multiple: true
+      - name: Package Windows tray app for in-app updates
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re
+          version = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          resource = json.loads(pathlib.Path("winres/winres.json").read_text())["RT_VERSION"]["#1"]["0000"]
+          info = resource["info"]["0409"]
+          assert info["FileVersion"] == info["ProductVersion"] == version
+          assert re.search(r'\bappVersion\s*=\s*"' + re.escape(version) + '"', pathlib.Path("update.go").read_text())
+          PY
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOPATH=/tmp/go -v "$PWD:/src" -w /src golang:1.27 sh -ec '
+            go run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64
+            GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false \
+              -ldflags="-H=windowsgui -s -w" -o release/ustc-qoder-helper-windows-amd64.exe .
+          '
       - name: Publish both architectures from the tested archives
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -143,7 +158,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cp compose.yaml release/compose.yaml
-          (cd release && sha256sum *.tar.gz compose.yaml > SHA256SUMS)
+          (cd release && sha256sum *.tar.gz *.exe compose.yaml > SHA256SUMS)
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" release/* --clobber
           else

@@ -18,6 +18,8 @@ def smoke(browser):
     page.on("pageerror", lambda error: errors.append(error.name))
     account = {}
     changes = []
+    update = dict(current="0.6.2", latest="0.6.2", platform="linux", status="rebuild",
+                  notes="## 更新说明\n- 适配每日主题\n- <img src='/unsafe'>")
 
     def respond(route):
         req = route.request
@@ -31,6 +33,11 @@ def smoke(browser):
             return route.fulfill(path=STATIC / Path(path).name)
         if req.method == "GET" and path == "/api/accounts":
             return route.fulfill(json=[account] if account else [])
+        if req.method == "GET" and path == "/api/update":
+            assert req.headers.get("x-qoder-ui") == "1"
+            if update["status"] == "error":
+                return route.fulfill(status=502, json={"error": "暂时无法检查更新"})
+            return route.fulfill(json=update)
         body = req.post_data_json
         assert req.headers.get("x-qoder-ui") == "1"
         if path == "/api/accounts" and req.method == "POST":
@@ -104,6 +111,25 @@ def smoke(browser):
 
     page.route("**/*", respond)
     page.goto(ROOT)
+    for width in [320, 390, 1366]:
+        page.set_viewport_size({"width": width, "height": 768})
+        page.get_by_role("button", name="检查更新").click()
+        expect(page.locator("dialog h2")).to_have_text("同版本有更新")
+        expect(page.locator("dialog")).to_contain_text("DPanel")
+        expect(page.locator("dialog img")).to_have_count(0)
+        expect(page.locator("dialog a")).to_have_attribute(
+            "href", "https://github.com/mskkjxjs/ustc-qoder-helper/releases/tag/v0.6.2")
+        no_overflow()
+        page.keyboard.press("Escape")
+    update.update(status="error")
+    page.get_by_role("button", name="检查更新").click()
+    expect(page.locator("dialog")).to_contain_text("暂时无法检查更新")
+    update.update(status="new", platform="windows", latest="0.7.0")
+    page.get_by_role("button", name="重新检查").click()
+    expect(page.locator("dialog h2")).to_have_text("有新版本可用")
+    expect(page.locator("dialog")).to_contain_text("系统托盘")
+    page.get_by_role("button", name="完成", exact=True).click()
+    page.set_viewport_size({"width": 390, "height": 820})
     page.click("main [data-do=add]")
     page.fill("dialog [name=username]", "demo01")
     password = page.locator("#ustc-password")

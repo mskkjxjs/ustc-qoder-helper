@@ -18,12 +18,15 @@ import (
 )
 
 const (
-	appTitle  = "USTC Qoder Helper"
-	trayClass = "USTCQoderHelper.Tray"
-	wmTray    = win.WM_APP + 1
-	wmOpen    = win.WM_APP + 2
-	menuOpen  = 1
-	menuQuit  = 2
+	appTitle        = "USTC Qoder Helper"
+	trayClass       = "USTCQoderHelper.Tray"
+	wmTray          = win.WM_APP + 1
+	wmOpen          = win.WM_APP + 2
+	wmUpdate        = win.WM_APP + 3
+	menuOpen        = 1
+	menuQuit        = 2
+	menuUpdate      = 3
+	updateMenuLabel = "检查更新…"
 )
 
 func desktopDataDir() (string, error) {
@@ -62,6 +65,23 @@ func runApp(ctx context.Context) error {
 }
 
 func runDesktop(ctx context.Context, launch func(string) error) error {
+	tray := &desktopTray{launch: launch}
+	err := tray.run(ctx)
+	if tray.update.staged.path == "" {
+		return err
+	}
+	defer os.Remove(tray.update.staged.path)
+	if err != nil {
+		return err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return installUpdate(exe, tray.update.staged, launchUpdated)
+}
+
+func (tray *desktopTray) run(ctx context.Context) error {
 	// A second launch asks the first instance to open its own dashboard.
 	mutex, err := windows.CreateMutex(nil, false, windows.StringToUTF16Ptr(`Local\`+trayClass))
 	if mutex != 0 {
@@ -93,11 +113,8 @@ func runDesktop(ctx context.Context, launch func(string) error) error {
 	if win.SUCCEEDED(win.CoInitializeEx(nil, win.COINIT_APARTMENTTHREADED)) {
 		defer win.CoUninitialize()
 	}
-	tray := &desktopTray{
-		url:            "http://" + listener.Addr().String() + "/",
-		taskbarCreated: win.RegisterWindowMessage(windows.StringToUTF16Ptr("TaskbarCreated")),
-		launch:         launch,
-	}
+	tray.url = "http://" + listener.Addr().String() + "/"
+	tray.taskbarCreated = win.RegisterWindowMessage(windows.StringToUTF16Ptr("TaskbarCreated"))
 	instance := win.GetModuleHandle(nil)
 	wc := win.WNDCLASSEX{
 		CbSize:    uint32(unsafe.Sizeof(win.WNDCLASSEX{})),
@@ -123,7 +140,7 @@ func runDesktop(ctx context.Context, launch func(string) error) error {
 		return errors.New("无法创建托盘菜单")
 	}
 	defer win.DestroyMenu(tray.menu)
-	if !tray.addItem(menuOpen, "打开任务看板") || !tray.addItem(menuQuit, "退出") {
+	if !tray.addItem(menuOpen, "打开任务看板") || !tray.addItem(menuUpdate, updateMenuLabel) || !tray.addItem(menuQuit, "退出") {
 		return errors.New("无法添加托盘菜单项")
 	}
 	icon := win.HICON(win.LoadImage(instance, windows.StringToUTF16Ptr("APP"), win.IMAGE_ICON,
@@ -143,6 +160,8 @@ func runDesktop(ctx context.Context, launch func(string) error) error {
 		return errors.New("无法添加托盘图标，请检查 Windows 资源管理器是否正在运行")
 	}
 	defer win.Shell_NotifyIcon(win.NIM_DELETE, &tray.icon)
+	defer tray.update.stop()
+	cleanupUpdate()
 
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
@@ -157,6 +176,7 @@ func runDesktop(ctx context.Context, launch func(string) error) error {
 }
 
 type desktopTray struct {
+	update         trayUpdate
 	url            string
 	launch         func(string) error
 	taskbarCreated uint32
@@ -206,6 +226,8 @@ func (t *desktopTray) showMenu(hwnd win.HWND) {
 	switch id {
 	case menuOpen:
 		t.open()
+	case menuUpdate:
+		t.beginUpdate(hwnd, updateInfo{})
 	case menuQuit:
 		win.PostQuitMessage(0)
 	}
@@ -226,6 +248,8 @@ func (t *desktopTray) windowProc(hwnd win.HWND, msg uint32, wParam, lParam uintp
 		}
 	case wmOpen:
 		t.open()
+	case wmUpdate:
+		t.finishUpdate(hwnd)
 	case win.WM_CLOSE:
 		win.PostQuitMessage(0)
 	case win.WM_ENDSESSION:

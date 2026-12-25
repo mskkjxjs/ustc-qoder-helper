@@ -9,7 +9,8 @@ FROM source AS ci
 CMD ["go", "test", "-race", "-count=1", "-mod=readonly", "./..."]
 
 FROM source AS build
-RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w" -o /out/ustc-qoder-helper .
+ARG SOURCE_REVISION
+RUN CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w -X main.buildRevision=${SOURCE_REVISION}" -o /out/ustc-qoder-helper .
 
 FROM scratch
 LABEL org.opencontainers.image.source="https://github.com/mskkjxjs/ustc-qoder-helper"
