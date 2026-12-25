@@ -192,27 +192,24 @@ func TestWalletAndDailyCheckinAreOneTask(t *testing.T) {
 	}
 }
 
-func TestCheckinStillRejectsAmbiguousDuplicates(t *testing.T) {
+func TestCheckinConflictsDoNotBlockOtherTasks(t *testing.T) {
 	shortcut := walletPage(walletCheckinForm)
 	for _, html := range []string{
-		pixelWallet(walletCheckinForm) + dailyCheckinCard + dailyCheckinCard,
-		strings.Replace(pixelWallet(walletCheckinForm), `class="px-head"`, `class="px-head" hidden`, 1) + dailyCheckinCard,
-		strings.Replace(pixelWallet(walletCheckinForm), `class="px-head"`, `class="px-head" id="px-pool"`, 1) + dailyCheckinCard,
-		strings.Replace(pixelWallet(walletCheckinForm), `class="px-balance px-wallet"`, `class="unrelated"`, 1) + dailyCheckinCard,
-		shortcut + dailyCheckinCard + dailyCheckinCard,
 		shortcut + strings.Replace(dailyCheckinCard, "daily", "monthly", 1),
-		shortcut + walletCheckinForm,
-		dailyCheckinCard + dailyCheckinCard,
-		walletPage(walletCheckinForm + walletCheckinForm),
+		shortcut + strings.Replace(dailyCheckinCard, "test-checkin", "other", 1),
+		pixelWallet(walletCheckinForm) + dailyCheckinCard + strings.Replace(dailyCheckinCard, "<button ", "<button disabled ", 1),
+		shortcut + strings.Replace(walletCheckinForm, "data-task", `action="/other" data-task`, 1),
+		shortcut + strings.Replace(walletCheckinForm, "<button", `<input name="csrf" value="extra"><button`, 1),
 	} {
-		if _, err := parseBoard(html, boardTime); err == nil {
-			t.Fatal("accepted a duplicate outside the wallet/daily pair")
+		b := assess(boardFixture(t, html, campusCard), 85, nil, true, boardTime)
+		if len(b.Tasks) != 2 || findTask(b, "checkin").CanClaim || !findTask(b, "wifi").CanClaim {
+			t.Fatal("a check-in conflict must disable only check-in")
 		}
 		s := mockPortal(t, Storage{}, func(*http.Request) (*http.Response, error) {
 			t.Fatal("submitted ambiguous check-in")
 			return nil, nil
 		})
-		s.board = html
+		s.board = html + campusCard
 		if _, err := s.Claim("checkin"); err == nil {
 			t.Fatal("did not reject ambiguous check-in")
 		}

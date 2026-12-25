@@ -358,7 +358,7 @@ func (s *campusSession) EnableRenewal() (*Board, error) {
 	if err != nil {
 		return nil, portalError("无法读取官网续领设置")
 	}
-	_, token := renewalSwitch(walletPanel(doc))
+	_, token := renewalSwitch(doc)
 	if token == "" {
 		return nil, portalError("未找到可用的自动续领开关")
 	}
@@ -409,29 +409,12 @@ func (s *campusSession) Claim(id string) (ClaimResult, error) {
 	if initial, _ := readInitial(doc); initial != nil {
 		return ClaimResult{}, portalError("需先领取首次额度")
 	}
-	if id == "checkin" {
-		checkin, token, err := readWalletCheckin(doc, walletPanel(doc))
-		if err != nil {
-			return ClaimResult{}, portalError(err.Error())
-		}
-		if checkin != nil {
-			if token == "" {
-				return ClaimResult{}, portalError("签到入口不可用，请刷新")
-			}
-			return s.submitClaim(id, token)
+	for _, entry := range resolveTasks(doc, hasWallet(doc)) {
+		if entry.task.ID == id && entry.task.Enabled && entry.token != "" {
+			return s.submitClaim(id, entry.token)
 		}
 	}
-	form := doc.Find("form[data-task]").FilterFunction(func(_ int, f *goquery.Selection) bool {
-		return f.AttrOr("data-task", "") == id
-	})
-	if form.Length() != 1 {
-		return ClaimResult{}, portalError("领取表单已变更，请刷新")
-	}
-	token := submitToken(form)
-	if token == "" {
-		return ClaimResult{}, portalError("领取入口不可用，请刷新")
-	}
-	return s.submitClaim(id, token)
+	return ClaimResult{}, portalError("领取入口不可用，请刷新")
 }
 
 func (s *campusSession) submitClaim(id, token string) (ClaimResult, error) {

@@ -299,12 +299,13 @@ func TestTaskCategoriesStatusesAndEligibility(t *testing.T) {
 
 func TestMalformedTasksAreNotClaimable(t *testing.T) {
 	card := boardCard("student", "daily", "已完成")
-	for _, invalid := range []string{"<a href='/qoder/auth/login'>登录</a>", card + card, boardCard("a ]", "daily", "已完成")} {
+	for _, invalid := range []string{"<a href='/qoder/auth/login'>登录</a>", boardCard("a ]", "daily", "已完成")} {
 		if _, err := parseBoard(invalid, boardTime); err == nil {
-			t.Error("expected missing or ambiguous tasks to fail")
+			t.Error("expected missing tasks to fail")
 		}
 	}
 	for _, invalid := range []string{
+		card + card,
 		strings.Replace(card, "sample-token", "", 1),
 		strings.Replace(card, "已完成", "未知", 1),
 		strings.Replace(card, "<button ", `<button aria-disabled="true" `, 1),

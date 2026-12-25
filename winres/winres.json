@@ -20,13 +20,13 @@
     "#1": {
       "0000": {
         "fixed": {
-          "file_version": "0.6.2.0",
+          "file_version": "0.6.2.1",
           "product_version": "0.6.2.0"
         },
         "info": {
           "0409": {
             "FileDescription": "USTC Qoder Helper",
-            "FileVersion": "0.6.2.0",
+            "FileVersion": "0.6.2.1",
             "InternalName": "ustc-qoder-helper",
             "OriginalFilename": "ustc-qoder-helper-windows-amd64.exe",
             "ProductName": "USTC Qoder Helper",

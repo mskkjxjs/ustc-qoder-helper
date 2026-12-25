@@ -99,6 +99,11 @@ func boardText(s *goquery.Selection) string {
 				parts = append(parts, text)
 			}
 		} else if n.Data != "script" && n.Data != "style" && n.Data != "template" && n.Data != "svg" {
+			for _, attr := range n.Attr {
+				if attr.Key == "hidden" || attr.Key == "inert" || attr.Key == "aria-hidden" && attr.Val == "true" {
+					return
+				}
+			}
 			for child := n.FirstChild; child != nil; child = child.NextSibling {
 				visit(child)
 			}
@@ -115,32 +120,16 @@ func boardClip(s string, limit int) string {
 	return string(runes[:min(len(runes), limit)])
 }
 
-func groupCategory(group *goquery.Selection) string {
-	if cat := group.AttrOr("data-cat", ""); cat != "" {
-		return cat
-	}
-	label := boardText(group)
-	switch {
-	case strings.Contains(label, "每日"):
-		return "daily"
-	case strings.Contains(label, "每月"):
-		return "monthly"
-	case strings.Contains(label, "悬赏"):
-		return "invite"
-	}
-	return "other"
-}
-
-// Use the same form checks when displaying eligibility and just before POST.
-// The token stays in the campus session and never enters the snapshot.
+// A form with multiple possible credentials or controls is not safe to post.
 func submitToken(form *goquery.Selection) string {
-	button := form.Find("button[type=submit], button:not([type])").First()
-	_, disabled := button.Attr("disabled")
-	if button.Length() == 0 || disabled || strings.EqualFold(button.AttrOr("aria-disabled", ""), "true") ||
-		button.ParentsFiltered("fieldset[disabled]").Length() > 0 {
+	button := form.Find("button[type=submit], button:not([type]), input[type=submit]")
+	csrf := form.Find("input[name=csrf]")
+	if form.Length() != 1 || button.Length() != 1 || csrf.Length() != 1 ||
+		button.Closest("fieldset[disabled], [disabled], [aria-disabled=true], "+inactive).Length() != 0 ||
+		csrf.Closest("fieldset[disabled], [disabled], template").Length() != 0 {
 		return ""
 	}
-	return form.Find("input[name=csrf]").First().AttrOr("value", "")
+	return csrf.AttrOr("value", "")
 }
 
 // A theme may wrap the submit form in several layers. Do not borrow a
@@ -205,118 +194,20 @@ func readInitial(doc *goquery.Document) (*InitialGrant, string) {
 	return g, token
 }
 
-// Only explicit task state text can replace a missing status badge. Do not
-// infer completion from the reward amount or words inside the instructions.
-func taskStatus(card *goquery.Selection) string {
-	if status := boardText(card.Find(".tag")); status != "" {
-		return status
-	}
-	for _, el := range card.Find("span, small, strong, div, [role=status]").EachIter() {
-		if el.ParentsUntilSelection(card).Filter("details, form, button, p, a, h2, h3, h4, h5, h6").Length() == 0 {
-			if status := boardText(el); taskState.MatchString(status) {
-				return status
-			}
-		}
-	}
-	return ""
-}
-
-func taskClaimed(card *goquery.Selection, id, status string) bool {
-	return claimedTag.MatchString(status) || card.ParentsFiltered(".done").Length() > 0 ||
-		id == "checkin" && strings.Contains(status, "已签到")
-}
-
-func taskReason(card *goquery.Selection, status string) string {
-	if reason := boardText(card.Find(".why").First()); reason != "" {
-		return reason
-	}
-	for _, el := range card.ChildrenFiltered("span, small, [role=note]").EachIter() {
-		if text := boardText(el); text != "" && text != status && !taskReward.MatchString(text) {
-			return text
-		}
-	}
-	return ""
-}
-
-var errDuplicateTask = errors.New("发现重复的任务编号，请在官网核对任务")
-
 func parseBoard(body string, now time.Time) (*Board, error) {
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
 	if err != nil {
 		return nil, errors.New("未能解析任务看板")
 	}
 	initial, _ := readInitial(doc)
-	board := &Board{Quota: parseQuota(doc), Initial: initial, Tasks: []Task{}}
-	seen := make(map[string]bool)
-	panel := walletPanel(doc)
-	checkin, _, err := readWalletCheckin(doc, panel)
-	if err != nil {
-		return nil, err
+	wallet := readWallet(doc)
+	board := &Board{Quota: parseQuota(doc), Initial: initial, Wallet: wallet, Tasks: []Task{}}
+	for _, entry := range resolveTasks(doc, wallet != nil) {
+		t := entry.task
+		t.Period = periodFor(t.Category, now)
+		board.Tasks = append(board.Tasks, t)
 	}
-	if panel.Length() == 1 {
-		board.Wallet = readWallet(panel)
-	}
-	if checkin != nil {
-		checkin.Period = periodFor("daily", now)
-		board.Tasks = append(board.Tasks, *checkin)
-	}
-	group := "other"
-	for _, form := range doc.Find(".group, form[data-task]").EachIter() {
-		if form.HasClass("group") {
-			group = groupCategory(form)
-			continue
-		}
-		id := form.AttrOr("data-task", "")
-		if !boardID.MatchString(id) || id == "checkin" && checkin != nil {
-			continue
-		}
-		if seen[id] {
-			return nil, errDuplicateTask
-		}
-		seen[id] = true
-		const heading = "h2, h3, h4, h5, h6, [role=heading]"
-		card := formContainer(form, func(row *goquery.Selection) bool { return row.Find(heading).Length() != 0 })
-		title := card.Find(heading).First()
-		if title.Length() == 0 {
-			continue
-		}
-		category := cmp.Or(form.Closest("[data-cat]").AttrOr("data-cat", ""), group)
-		switch category {
-		case "daily", "monthly", "invite":
-		default:
-			category = "other"
-		}
-		reward := boardText(card.Find(".amt").First().Remove())
-		name := boardText(title)
-		if reward == "" {
-			reward = taskReward.FindString(name)
-			name = strings.TrimSpace(strings.TrimSuffix(name, reward))
-		}
-		status := taskStatus(card)
-		desc := cmp.Or(boardText(card.Find(".desc").First()), boardText(card.ChildrenFiltered("p").First()))
-		claimed := taskClaimed(card, id, status)
-		var done *bool
-		incomplete := incompleteTag.MatchString(status)
-		complete := claimed || !incomplete &&
-			(card.Find(".tag.ok").Length() > 0 || strings.Contains(status, "已完成"))
-		if complete || incomplete {
-			done = &complete
-		}
-		board.Tasks = append(board.Tasks, Task{
-			ID:          id,
-			Title:       boardClip(name, 120),
-			Category:    category,
-			Period:      periodFor(category, now),
-			Description: boardClip(desc, 260),
-			Amount:      boardClip(reward, 32),
-			Status:      boardClip(status, 100),
-			Why:         boardClip(taskReason(card, status), 260),
-			Done:        done,
-			Claimed:     claimed,
-			Enabled:     submitToken(form) != "",
-		})
-	}
-	if len(board.Tasks) == 0 && initial == nil && board.Wallet == nil {
+	if len(board.Tasks) == 0 && initial == nil && wallet == nil {
 		return nil, errors.New("未读到任务卡片，请在官网检查席位、页面或登录状态")
 	}
 	return board, nil
@@ -440,7 +331,7 @@ func parseQuota(doc *goquery.Document) Quota {
 	}
 	// Some pages also supply an explicit personal total above the stats.
 	if used == nil {
-		summary := boardText(doc.Find(".px-used").First())
+		summary := personalUsage(doc)
 		used, total = readQuotaPair(summary)
 		current = cmp.Or(current, summary)
 	}

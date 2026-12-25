@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"regexp"
 	"strings"
 
@@ -27,41 +26,38 @@ var (
 	walletMinimum = regexp.MustCompile(`^(?:≥|>=)\s*` + walletPercent)
 )
 
-const outsideWallet = "template, [hidden], form, .task, [data-cat], .pkg, #px-pool"
+const walletControls = `form[action="/qoder/wallet"], form[action="` + walletURL + `"]`
+const outsideWallet = inactive + ", [data-task], [data-cat], .task"
 
-func walletPanel(doc *goquery.Document) *goquery.Selection {
-	return doc.Find(".wallet").FilterFunction(func(_ int, panel *goquery.Selection) bool {
-		return panel.Closest(outsideWallet).Length() == 0 &&
-			panel.Find(`#wallet-rules, #wallet-history, form[action="/qoder/wallet"]`).Length() > 0
+func walletForms(doc *goquery.Document) *goquery.Selection {
+	return doc.Find(walletControls).FilterFunction(func(_ int, form *goquery.Selection) bool {
+		return form.Closest(outsideWallet).Length() == 0 && strings.EqualFold(form.AttrOr("method", ""), "post")
 	})
 }
 
-// The pixel theme moves the personal balance and check-in above .wallet.
-// Scope that header to the same account panel, never to the shared pool.
-func walletHeader(panel *goquery.Selection) *goquery.Selection {
-	head := panel.Parent().Filter(".px-wallet").ChildrenFiltered(".px-head")
-	if head.Length() != 1 || head.Closest(outsideWallet).Length() != 0 {
-		return head.Slice(0, 0)
+// The wallet's POST endpoint identifies the queue even if the theme moves
+// the switch or removes every presentation class. A quota table alone does
+// not unlock queued claims on old pages.
+func hasWallet(doc *goquery.Document) bool {
+	if walletForms(doc).Find("button[name=action]").Length() > 0 {
+		return true
 	}
-	return head
+	return doc.Find("#wallet-history").FilterFunction(func(_ int, el *goquery.Selection) bool {
+		return el.Closest(outsideWallet+", form").Length() == 0
+	}).Length() == 1 && renewalRows(doc).Length() > 0
 }
 
-// Require the site's explicit enable action and matching switch state. A
-// disable action, a generic toggle or ambiguous markup must never be posted.
-func renewalSwitch(panel *goquery.Selection) (state *bool, token string) {
-	form := panel.Find(`form[action="/qoder/wallet"]`)
-	if panel.Length() != 1 || form.Length() != 1 || !strings.EqualFold(form.AttrOr("method", ""), "post") ||
-		form.Closest("template, [hidden], [data-task]").Length() != 0 {
-		return nil, ""
-	}
+// A disable action or ambiguous control must never be posted.
+func renewalSwitch(doc *goquery.Document) (state *bool, token string) {
+	form := walletForms(doc)
 	button := form.Find("button")
-	if button.Length() != 1 || !button.Is(`[type=submit][role=switch][aria-label="自动续领"][name=action]`) {
+	if form.Length() != 1 || button.Length() != 1 || !button.Is(`[type=submit][role=switch][aria-label="自动续领"][name=action]`) {
 		return nil, ""
 	}
 	switch {
 	case button.Is(`[aria-checked=true][value=disable]`):
 		return new(true), ""
-	case button.Is(`[aria-checked=false][value=enable]`) && form.Find("input[name=csrf]").Length() == 1:
+	case button.Is(`[aria-checked=false][value=enable]`):
 		if csrf := submitToken(form); csrf != "" {
 			return new(false), csrf
 		}
@@ -69,30 +65,124 @@ func renewalSwitch(panel *goquery.Selection) (state *bool, token string) {
 	return nil, ""
 }
 
-func readWallet(panel *goquery.Selection) *Wallet {
-	state, _ := renewalSwitch(panel)
-	next := panel.Find(".w-list .w-item").First()
-	if next.Length() == 0 {
-		next = panel.Find("#wallet-history .w-next").FilterFunction(func(_ int, marker *goquery.Selection) bool {
-			return marker.Closest("[hidden], template, #w-paid, #w-lost").Length() == 0
-		}).Closest(".w-item").First()
+var (
+	balanceValue = regexp.MustCompile(`当前可用\s*[：:]?\s*([0-9][0-9,]*)`)
+	pendingValue = regexp.MustCompile(`待发放\s*[：:]?\s*([0-9][0-9,]*)`)
+	nextValue    = regexp.MustCompile(`下一笔[^+]{0,64}\+\s*([0-9][0-9,]*)`)
+	walletNumber = regexp.MustCompile(`^[0-9][0-9,]*$`)
+)
+
+func directText(el *goquery.Selection) string {
+	return strings.TrimSpace(el.Contents().Not("*").Text())
+}
+
+// Match the personal "已用" counter only in a wallet, not the pool,
+// ledger history, or the separate seat row in the renewal table.
+func personalUsage(doc *goquery.Document) string {
+	if hasWallet(doc) {
+		var match string
+		for _, el := range doc.Find("div, span, p, dd, output, small, strong").EachIter() {
+			if !strings.HasPrefix(directText(el), "已用") || el.Closest(outsideWallet+", form, table, dialog, aside").Length() != 0 {
+				continue
+			}
+			row := el
+			if !quotaPair.MatchString(boardText(el)) {
+				row = el.Parent()
+			}
+			text := boardText(row)
+			if !strings.HasPrefix(text, "已用") || len(quotaPair.FindAllString(text, 2)) != 1 || strings.Contains(text, "共享池") {
+				continue
+			}
+			if match != "" && match != text {
+				return ""
+			}
+			match = text
+		}
+		if match != "" {
+			return match
+		}
 	}
-	// A queued item can cover several installments. Prefer the amount
-	// explicitly labelled as the next payout over the whole item's value.
-	payout := boardText(panel.Find(".w-ledger .px-next b").First())
-	available := boardText(panel.Find(".w-balance b").First())
-	if available == "" {
-		available = boardText(walletHeader(panel).Find(".px-total strong").First())
+	// Older pages sometimes have only an unlabeled percentage.
+	return boardText(doc.Find(".px-used").First())
+}
+
+// Walk out from a label only as far as its own value. Ignore task text,
+// payment history, and the shared pool even when their numbers look valid.
+func walletField(el *goquery.Selection, pattern *regexp.Regexp) string {
+	for row := el; row.Length() > 0 && !row.Is("html, body, main"); row = row.Parent() {
+		if row.Find("form[data-task]:not([data-task=checkin])").Length() > 0 {
+			break
+		}
+		text := boardText(row)
+		if strings.Contains(text, "共享池") {
+			break
+		}
+		if m := pattern.FindStringSubmatch(text); m != nil {
+			return boardClip(m[1], 32)
+		}
+		if row.Is("button, tr, article, li") {
+			break
+		}
 	}
-	w := &Wallet{
-		AutoRenew:  state,
-		Available:  boardClip(available, 32),
-		Pending:    boardClip(boardText(panel.Find(".w-list .w-sum, .w-ledger .w-sum").First()), 32),
-		NextAmount: boardClip(cmp.Or(strings.TrimPrefix(payout, "+"), boardText(next.Find(".w-value").First())), 32),
-		NextExpiry: boardClip(boardText(next.Find("time").First()), 60),
+	return ""
+}
+
+func readWallet(doc *goquery.Document) *Wallet {
+	if !hasWallet(doc) {
+		return nil
+	}
+	state, _ := renewalSwitch(doc)
+	w := &Wallet{AutoRenew: state}
+	for _, el := range doc.Find("*").EachIter() {
+		label := directText(el)
+		if !strings.Contains(label, "当前可用") && !strings.Contains(label, "待发放") && !strings.Contains(label, "下一笔") {
+			continue
+		}
+		if el.Closest(outsideWallet+", form, table, #w-paid, #w-lost").Length() != 0 {
+			continue
+		}
+		switch {
+		case strings.Contains(label, "当前可用") && w.Available == "":
+			w.Available = walletField(el, balanceValue)
+		case strings.Contains(label, "待发放") && w.Pending == "":
+			w.Pending = walletField(el, pendingValue)
+		case strings.Contains(label, "下一笔") && w.NextAmount == "":
+			w.NextAmount = walletField(el, nextValue)
+		}
+	}
+	// An explicit next payout may be smaller than a queued item's total.
+	for _, stamp := range doc.Find("time").EachIter() {
+		if stamp.Closest(outsideWallet+", form, #w-paid, #w-lost").Length() != 0 {
+			continue
+		}
+		for row := stamp.Parent(); row.Length() > 0 && !row.Is("body, html, main"); row = row.Parent() {
+			if row.Find("time").Length() != 1 {
+				break
+			}
+			text := boardText(row)
+			if strings.Contains(text, "已发放") || strings.Contains(text, "已过期") {
+				break
+			}
+			if !strings.Contains(text, "下一笔") && !strings.Contains(text, "待发放") {
+				continue
+			}
+			w.NextExpiry = boardClip(boardText(stamp), 60)
+			for _, n := range stamp.ParentsUntilSelection(row).AddSelection(row).Find("b, strong, output").EachIter() {
+				if walletNumber.MatchString(boardText(n)) && n.Closest("[hidden]").Length() == 0 {
+					if w.NextAmount == "" {
+						w.NextAmount = boardClip(boardText(n), 32)
+					}
+					break
+				}
+			}
+			break
+		}
+		if w.NextExpiry != "" {
+			break
+		}
 	}
 	var rules []string
-	for _, row := range panel.Find("#wallet-rules tbody tr").EachIter() {
+	for _, row := range renewalRows(doc).EachIter() {
 		label := boardText(row.ChildrenFiltered("th"))
 		switch label {
 		case "席位已用", "总使用率", "可用额度":
@@ -105,48 +195,10 @@ func readWallet(panel *goquery.Selection) *Wallet {
 	return w
 }
 
-// The wallet shortcut and the daily card submit the same check-in. Resolve
-// all its forms together, both for the snapshot and immediately before POST.
-func readWalletCheckin(doc *goquery.Document, panel *goquery.Selection) (*Task, string, error) {
-	if panel.Length() != 1 {
-		return nil, "", nil
-	}
-	slot := panel.AddSelection(walletHeader(panel)).Find(".w-checkin")
-	if slot.Length() != 1 || slot.Closest(outsideWallet).Length() != 0 {
-		return nil, "", nil
-	}
-	const selector = `form[data-task="checkin"]`
-	shortcut := slot.Find(selector)
-	signed := boardText(slot) == "今日已签到"
-	if shortcut.Length() == 0 && !signed {
-		return nil, "", nil
-	}
-	other := doc.Find(selector).NotSelection(shortcut)
-	if shortcut.Length() > 1 || other.Length() > 1 {
-		return nil, "", errDuplicateTask
-	}
-	t := &Task{ID: "checkin", Title: "每日签到", Category: "daily", Status: "今日未签到"}
-	token := submitToken(shortcut)
-	if other.Length() == 1 {
-		card := other.Closest("[data-cat]")
-		if card.AttrOr("data-cat", "") != "daily" || card.Find("form[data-task]").Length() != 1 ||
-			other.Closest(".wallet, template, [hidden]").Length() != 0 {
-			return nil, "", errDuplicateTask
-		}
-		t.Amount = boardClip(boardText(card.Find(".amt").First()), 32)
-		signed = signed || taskClaimed(card, t.ID, taskStatus(card))
-		// Conflicting controls must not enable an extra submission. Only
-		// the check-in is unavailable; unrelated tasks can still sync.
-		if token != submitToken(other) {
-			token = ""
-			t.Why = "官网签到入口状态不一致，请刷新后核实"
-		}
-	}
-	if signed {
-		t.Status, t.Why, token = "今日已签到", "", ""
-	}
-	t.Done, t.Claimed, t.Enabled = &signed, signed, token != ""
-	return t, token, nil
+func renewalRows(doc *goquery.Document) *goquery.Selection {
+	return doc.Find("table tbody tr").FilterFunction(func(_ int, row *goquery.Selection) bool {
+		return row.Closest(outsideWallet+", form").Length() == 0 && strings.Contains(boardText(row.Closest("table").ChildrenFiltered("thead")), "续领条件")
+	})
 }
 
 func walletCells(row *goquery.Selection) (string, string, bool) {
@@ -169,9 +221,8 @@ func walletCells(row *goquery.Selection) (string, string, bool) {
 // The wallet's seat pair is only part of the balance. Read the total
 // percentage and its minimum from their own cells in the renewal table.
 func walletUsage(doc *goquery.Document) (rate, limit string) {
-	rows := doc.Find(`#wallet-rules table tbody tr, table[aria-label="续领条件"] tbody tr`).FilterFunction(func(_ int, row *goquery.Selection) bool {
-		return boardText(row.ChildrenFiltered("th")) == "总使用率" &&
-			row.Closest("template, [hidden], form, .task, [data-cat], .pkg, #px-pool").Length() == 0
+	rows := renewalRows(doc).FilterFunction(func(_ int, row *goquery.Selection) bool {
+		return boardText(row.ChildrenFiltered("th")) == "总使用率"
 	})
 	if rows.Length() != 1 {
 		return "", ""
