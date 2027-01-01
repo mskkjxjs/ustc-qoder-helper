@@ -201,8 +201,8 @@ func parseBoard(body string, now time.Time) (*Board, error) {
 	}
 	initial, _ := readInitial(doc)
 	wallet := readWallet(doc)
-	board := &Board{Quota: parseQuota(doc), Initial: initial, Wallet: wallet, Tasks: []Task{}}
-	for _, entry := range resolveTasks(doc, wallet != nil) {
+	board := &Board{Quota: parseQuota(doc, wallet), Initial: initial, Wallet: wallet, Tasks: []Task{}}
+	for _, entry := range resolveTasks(doc, wallet) {
 		t := entry.task
 		t.Period = periodFor(t.Category, now)
 		board.Tasks = append(board.Tasks, t)
@@ -311,10 +311,10 @@ func personalFigures(doc *goquery.Document) figures {
 	return f
 }
 
-func parseQuota(doc *goquery.Document) Quota {
+func parseQuota(doc *goquery.Document, wallet *Wallet) Quota {
 	q := Quota{Mode: "unknown"}
 	f := personalFigures(doc)
-	rate, limit := walletUsage(doc)
+	rate, limit := walletUsage(doc, wallet != nil && wallet.Direct)
 	current := cmp.Or(f.rate, rate)
 	f.limit = cmp.Or(f.limit, limit)
 	used, total := readQuotaPair(current)
@@ -331,7 +331,7 @@ func parseQuota(doc *goquery.Document) Quota {
 	}
 	// Some pages also supply an explicit personal total above the stats.
 	if used == nil {
-		summary := personalUsage(doc)
+		summary := personalUsage(doc, wallet != nil)
 		used, total = readQuotaPair(summary)
 		current = cmp.Or(current, summary)
 	}
@@ -419,8 +419,8 @@ func assess(board *Board, threshold float64, guards map[string]Guard, followSite
 	if board == nil {
 		return nil
 	}
-	// A wallet accepts eligible rewards now. Usage only affects when the
-	// portal pays them out, and is not a task threshold or a local setting.
+	// Both wallet flows use the portal's per-task decisions. Only legacy
+	// boards need a local usage threshold.
 	q := board.Quota
 	if board.Wallet == nil {
 		q = evaluateQuota(q, threshold, followSite)

@@ -140,7 +140,7 @@ func signedReceipt(doc *goquery.Document) bool {
 // Resolve one instruction per ID for both the dashboard and the POST path.
 // Only check-in is known to have interchangeable shortcuts. A disagreement
 // blocks that ID alone, leaving the rest of the board usable.
-func resolveTasks(doc *goquery.Document, wallet bool) []taskEntry {
+func resolveTasks(doc *goquery.Document, wallet *Wallet) []taskEntry {
 	byID := make(map[string][]taskEntry)
 	var order []string
 	group := "other"
@@ -171,9 +171,9 @@ func resolveTasks(doc *goquery.Document, wallet bool) []taskEntry {
 		if len(byID[id]) == 0 {
 			order = append(order, id)
 		}
-		byID[id] = append(byID[id], readTask(el, id, group, wallet))
+		byID[id] = append(byID[id], readTask(el, id, group, wallet != nil))
 	}
-	signed := wallet && signedReceipt(doc)
+	signed := wallet != nil && signedReceipt(doc)
 	if signed && len(byID["checkin"]) == 0 {
 		order = append(order, "checkin")
 		byID["checkin"] = []taskEntry{{task: Task{ID: "checkin", Category: "daily"}}}
@@ -189,6 +189,7 @@ func resolveTasks(doc *goquery.Document, wallet bool) []taskEntry {
 			for _, other := range entries {
 				t.Claimed = t.Claimed || other.task.Claimed
 				t.Amount = cmp.Or(t.Amount, other.task.Amount)
+				t.Why = cmp.Or(t.Why, other.task.Why)
 				if other.task.Category != "daily" || other.token != entry.token {
 					entry.token = ""
 					t.Why = "官网签到入口状态不一致，请刷新后核实"
@@ -205,6 +206,12 @@ func resolveTasks(doc *goquery.Document, wallet bool) []taskEntry {
 			t.Status, t.Why = "待核验", "官网有多个相同编号的任务，已暂停该项领取"
 		}
 		t.Enabled = entry.token != "" && !t.Claimed && (id == "checkin" || t.Done != nil && *t.Done)
+		// An active shortcut must not override the daily balance ceiling.
+		// Other rewards can have their own rules, so honor their own forms.
+		if t.Enabled && t.Category == "daily" && wallet != nil && wallet.Direct && wallet.BalanceGap > 0 {
+			t.Enabled = false
+			t.Why = cmp.Or(t.Why, "可用额度高于官网领取上限")
+		}
 		out = append(out, entry)
 	}
 	return out

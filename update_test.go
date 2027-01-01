@@ -26,12 +26,12 @@ func TestReleaseCheck(t *testing.T) {
 		tag, platform, want string
 		changed             bool
 	}{
-		{"v0.6.2", "windows", "current", false},
-		{"v0.6.2", "windows", "rebuild", true},
+		{"v" + appVersion, "windows", "current", false},
+		{"v" + appVersion, "windows", "rebuild", true},
 		{"v0.6.12", "windows", "new", false},
-		{"v0.6.1", "windows", "ahead", true},
-		{"v0.6.2", "linux", "current", false},
-		{"v0.6.2", "linux", "rebuild", true},
+		{"v0.6.2", "windows", "ahead", true},
+		{"v" + appVersion, "linux", "current", false},
+		{"v" + appVersion, "linux", "rebuild", true},
 		{"v1.0.0", "linux", "new", false},
 		{"v0.7.0.1", "windows", "", false},
 		{"v0.6.3-beta", "linux", "", false},
@@ -65,7 +65,7 @@ func TestReleaseCheck(t *testing.T) {
 			local = revision
 		}
 		info, err := checkRelease(context.Background(), c, tc.platform, local)
-		if (err != nil) != (tc.want == "") || err == nil && (info.Status != tc.want || info.Current != "0.6.2" || info.Notes != "说明") {
+		if (err != nil) != (tc.want == "") || err == nil && (info.Status != tc.want || info.Current != appVersion || info.Notes != "说明") {
 			t.Errorf("release %s %s: %s %v", tc.platform, tc.tag, info.Status, err)
 		}
 	}

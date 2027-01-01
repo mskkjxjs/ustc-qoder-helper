@@ -18,7 +18,7 @@ def smoke(browser):
     page.on("pageerror", lambda error: errors.append(error.name))
     account = {}
     changes = []
-    update = dict(current="0.6.2", latest="0.6.2", platform="linux", status="rebuild",
+    update = dict(current="0.6.3", latest="0.6.3", platform="linux", status="rebuild",
                   notes="## 更新说明\n- 适配每日主题\n- <img src='/unsafe'>")
 
     def respond(route):
@@ -118,7 +118,7 @@ def smoke(browser):
         expect(page.locator("dialog")).to_contain_text("DPanel")
         expect(page.locator("dialog img")).to_have_count(0)
         expect(page.locator("dialog a")).to_have_attribute(
-            "href", "https://github.com/mskkjxjs/ustc-qoder-helper/releases/tag/v0.6.2")
+            "href", "https://github.com/mskkjxjs/ustc-qoder-helper/releases/tag/v0.6.3")
         no_overflow()
         page.keyboard.press("Escape")
     update.update(status="error")
@@ -294,6 +294,41 @@ def smoke(browser):
     expect(page.locator(".wallet-info .warning")).to_contain_text("下次同步")
     expect(page.locator(".task").first).to_contain_text("今日已签到")
     expect(page.locator("main [data-do=claim]")).to_have_count(0)
+
+    snapshot["quota"].update(rate="62.5", site_threshold=0)
+    snapshot["wallet"] = {
+        "direct": True, "available": "4,250", "balance_gap": 3250, "seat_used": "3,000 / 3,000",
+        "conditions": "席位已用 ≥ 2,700 · 总使用率 ≥ 0% · 可用额度 ≤ 1,000",
+    }
+    checkin = snapshot["tasks"][0]
+    checkin.update(claimed=False, done=False, amount="+1,000", status="今日未签到",
+                   reason="剩余额度要降到 1,000 以内（当前 4,250）")
+    for width in (320, 390, 840, 1366):
+        page.set_viewport_size({"width": width, "height": 820})
+        page.reload()
+        expect(page.locator(".meter")).to_contain_text("当前可用 4,250")
+        expect(page.locator(".meter")).to_contain_text("席位已用 3,000 / 3,000")
+        expect(page.locator(".wallet-info")).to_contain_text("再使用 3,250 积分")
+        expect(page.locator(".wallet-info")).to_contain_text("可用额度 ≤ 1,000")
+        expect(page.locator(".task").first).to_contain_text(checkin["reason"])
+        expect(page.locator("body")).not_to_contain_text("续领")
+        expect(page.locator("body")).not_to_contain_text("待发放")
+        expect(page.locator("main [data-do=claim]")).to_have_count(0)
+        no_overflow()
+    settings.click()
+    expect(page.locator('dialog [name="threshold"]')).to_have_count(0)
+    expect(page.locator("dialog")).not_to_contain_text("续领")
+    submit.click()
+    expect(page.locator("dialog")).not_to_be_visible()
+    assert account["threshold"] == 92.5 and not account["follow_site"]
+    snapshot["wallet"].update(available="1,000", balance_gap=0)
+    checkin.update(can_claim=True, reason="")
+    page.reload()
+    expect(page.locator(".wallet-info")).to_contain_text("直接到账")
+    page.get_by_role("button", name="今日签到").click()
+    expect(page.locator("dialog")).to_contain_text("直接到账")
+    expect(page.locator("dialog")).not_to_contain_text("队列")
+    page.keyboard.press("Escape")
     assert not errors
     page.close()
 

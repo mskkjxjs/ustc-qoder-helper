@@ -386,6 +386,8 @@ var claimRejections = map[string]string{
 	"daily_limit":          "今日额度已发完",
 	"no_cycle":             "当前未开放领取",
 	"budget_spent":         "本批额度已用尽",
+	"usage_gate":           "尚未满足官网领取条件",
+	"day_rolled":           "已过零点，请重新同步任务",
 	"csrf":                 "官网页面已过期",
 }
 
@@ -409,7 +411,7 @@ func (s *campusSession) Claim(id string) (ClaimResult, error) {
 	if initial, _ := readInitial(doc); initial != nil {
 		return ClaimResult{}, portalError("需先领取首次额度")
 	}
-	for _, entry := range resolveTasks(doc, hasWallet(doc)) {
+	for _, entry := range resolveTasks(doc, readWallet(doc)) {
 		if entry.task.ID == id && entry.task.Enabled && entry.token != "" {
 			return s.submitClaim(id, entry.token)
 		}

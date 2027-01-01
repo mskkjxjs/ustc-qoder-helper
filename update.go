@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	appVersion    = "0.6.2"
+	appVersion    = "0.6.3"
 	repository    = "mskkjxjs/ustc-qoder-helper"
 	githubAPI     = "https://api.github.com/repos/" + repository
 	releasesURL   = "https://github.com/" + repository + "/releases"

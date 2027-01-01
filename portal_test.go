@@ -460,6 +460,9 @@ func TestPortalOnlyExplicitRefusalsAreRetryable(t *testing.T) {
 	}{
 		{200, `{"ok":false,"reason":"not_done"}`, true},
 		{409, `{"ok":false,"reason":"not_done"}`, true},
+		{409, `{"ok":false,"reason":"usage_gate"}`, true},
+		{400, `{"ok":false,"reason":"day_rolled"}`, true},
+		{503, `{"ok":false,"reason":"usage_gate"}`, false},
 		{503, `{"ok":false,"reason":"not_done"}`, false},
 		{200, `{"ok":false,"reason":"unknown"}`, false},
 		{200, `{"reason":"not_done"}`, false},

@@ -2,14 +2,18 @@ package main
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
 )
 
-// A wallet queues rewards independently of the conditions for paying them out.
-// Keep the switch token in the campus session, never in a stored snapshot.
+// Direct wallets check eligibility before paying. Older snapshots have no
+// Direct flag and keep the queue and renewal semantics.
 type Wallet struct {
+	Direct     bool   `json:"direct,omitempty"`
+	SeatUsed   string `json:"seat_used,omitempty"`
+	BalanceGap int64  `json:"balance_gap,omitempty"`
 	AutoRenew  *bool  `json:"auto_renew"`
 	Available  string `json:"available"`
 	Pending    string `json:"pending"`
@@ -38,13 +42,13 @@ func walletForms(doc *goquery.Document) *goquery.Selection {
 // The wallet's POST endpoint identifies the queue even if the theme moves
 // the switch or removes every presentation class. A quota table alone does
 // not unlock queued claims on old pages.
-func hasWallet(doc *goquery.Document) bool {
+func hasQueue(doc *goquery.Document) bool {
 	if walletForms(doc).Find("button[name=action]").Length() > 0 {
 		return true
 	}
 	return doc.Find("#wallet-history").FilterFunction(func(_ int, el *goquery.Selection) bool {
 		return el.Closest(outsideWallet+", form").Length() == 0
-	}).Length() == 1 && renewalRows(doc).Length() > 0
+	}).Length() == 1 && walletRows(doc, "续领条件").Length() > 0
 }
 
 // A disable action or ambiguous control must never be posted.
@@ -78,8 +82,8 @@ func directText(el *goquery.Selection) string {
 
 // Match the personal "已用" counter only in a wallet, not the pool,
 // ledger history, or the separate seat row in the renewal table.
-func personalUsage(doc *goquery.Document) string {
-	if hasWallet(doc) {
+func personalUsage(doc *goquery.Document, wallet bool) string {
+	if wallet {
 		var match string
 		for _, el := range doc.Find("div, span, p, dd, output, small, strong").EachIter() {
 			if !strings.HasPrefix(directText(el), "已用") || el.Closest(outsideWallet+", form, table, dialog, aside").Length() != 0 {
@@ -128,7 +132,10 @@ func walletField(el *goquery.Selection, pattern *regexp.Regexp) string {
 }
 
 func readWallet(doc *goquery.Document) *Wallet {
-	if !hasWallet(doc) {
+	if direct := directWallet(doc); direct != nil {
+		return direct
+	}
+	if !hasQueue(doc) {
 		return nil
 	}
 	state, _ := renewalSwitch(doc)
@@ -182,7 +189,7 @@ func readWallet(doc *goquery.Document) *Wallet {
 		}
 	}
 	var rules []string
-	for _, row := range renewalRows(doc).EachIter() {
+	for _, row := range walletRows(doc, "续领条件").EachIter() {
 		label := boardText(row.ChildrenFiltered("th"))
 		switch label {
 		case "席位已用", "总使用率", "可用额度":
@@ -195,10 +202,14 @@ func readWallet(doc *goquery.Document) *Wallet {
 	return w
 }
 
-func renewalRows(doc *goquery.Document) *goquery.Selection {
-	return doc.Find("table tbody tr").FilterFunction(func(_ int, row *goquery.Selection) bool {
-		return row.Closest(outsideWallet+", form").Length() == 0 && strings.Contains(boardText(row.Closest("table").ChildrenFiltered("thead")), "续领条件")
-	})
+func walletRows(doc *goquery.Document, heading string) *goquery.Selection {
+	return doc.Find("table").FilterFunction(func(_ int, table *goquery.Selection) bool {
+		if table.Closest(outsideWallet+", form, #wallet-history").Length() != 0 {
+			return false
+		}
+		header := boardText(table.ChildrenFiltered("thead").Find("th"))
+		return header == "用量 当前 "+heading || header == "用量 "+heading+" 当前"
+	}).ChildrenFiltered("tbody").Not(inactive).ChildrenFiltered("tr").Not(inactive)
 }
 
 func walletCells(row *goquery.Selection) (string, string, bool) {
@@ -209,8 +220,8 @@ func walletCells(row *goquery.Selection) (string, string, bool) {
 	}
 	current, condition := boardText(cells.Eq(1)), boardText(cells.Eq(2))
 	switch boardText(headers) {
-	case "用量 当前 续领条件":
-	case "用量 续领条件 当前":
+	case "用量 当前 续领条件", "用量 当前 领取条件":
+	case "用量 续领条件 当前", "用量 领取条件 当前":
 		current, condition = condition, current
 	default:
 		return "", "", false
@@ -218,10 +229,74 @@ func walletCells(row *goquery.Selection) (string, string, bool) {
 	return current, condition, true
 }
 
-// The wallet's seat pair is only part of the balance. Read the total
-// percentage and its minimum from their own cells in the renewal table.
-func walletUsage(doc *goquery.Document) (rate, limit string) {
-	rows := renewalRows(doc).FilterFunction(func(_ int, row *goquery.Selection) bool {
+const creditCount = `(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)`
+
+var (
+	creditValue   = regexp.MustCompile(`^` + creditCount + `$`)
+	creditCeiling = regexp.MustCompile(`^(?:≤|<=)\s*(` + creditCount + `)$`)
+)
+
+func balanceGap(current, condition string) int64 {
+	match := creditCeiling.FindStringSubmatch(condition)
+	if match == nil {
+		return 0
+	}
+	balance, balanceErr := strconv.ParseInt(strings.ReplaceAll(current, ",", ""), 10, 64)
+	limit, limitErr := strconv.ParseInt(strings.ReplaceAll(match[1], ",", ""), 10, 64)
+	if balanceErr != nil || limitErr != nil {
+		return 0
+	}
+	return max(0, balance-limit)
+}
+
+// The direct payout page has no renewal form. Require a single personal
+// claim table with distinct rows, even when a theme drops all classes/IDs.
+func directWallet(doc *goquery.Document) *Wallet {
+	rows := walletRows(doc, "领取条件")
+	if rows.Closest("table").Length() != 1 {
+		return nil
+	}
+	w := &Wallet{Direct: true}
+	var rules []string
+	seen := make(map[string]bool)
+	for _, row := range rows.EachIter() {
+		label := boardText(row.ChildrenFiltered("th"))
+		if label != "席位已用" && label != "总使用率" && label != "可用额度" {
+			continue
+		}
+		current, condition, ok := walletCells(row)
+		if !ok || seen[label] {
+			return nil
+		}
+		seen[label] = true
+		rules = append(rules, label+" "+boardClip(condition, 32))
+		switch label {
+		case "席位已用":
+			if quotaPair.FindString(current) == current {
+				w.SeatUsed = boardClip(current, 40)
+			}
+		case "可用额度":
+			if creditValue.MatchString(current) {
+				w.Available = boardClip(current, 32)
+				w.BalanceGap = balanceGap(current, condition)
+			}
+		}
+	}
+	if len(seen) != 3 {
+		return nil
+	}
+	w.Conditions = strings.Join(rules, " · ")
+	return w
+}
+
+// The seat pair is only part of the balance. Read the total percentage
+// and its minimum from their own cells in the corresponding rules table.
+func walletUsage(doc *goquery.Document, direct bool) (rate, limit string) {
+	heading := "续领条件"
+	if direct {
+		heading = "领取条件"
+	}
+	rows := walletRows(doc, heading).FilterFunction(func(_ int, row *goquery.Selection) bool {
 		return boardText(row.ChildrenFiltered("th")) == "总使用率"
 	})
 	if rows.Length() != 1 {

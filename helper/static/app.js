@@ -124,7 +124,7 @@ function render() {
     (!a
       ? ""
       : `<div class="card rules"><h3>领取设置</h3>
-      ${a.snapshot?.wallet ? `<div class="between rule">任务积分 <b>完成即可领取</b></div>`
+      ${a.snapshot?.wallet ? `<div class="between rule">任务积分 <b>${a.snapshot.wallet.direct ? "领取后直接到账" : "完成即可领取"}</b></div>`
         : `<div class="between rule">使用率阈值 <b>${a.follow_site ? "跟随官网 · " : ""}${threshold(a)}%</b></div>`}
       <div class="between rule">自动检查 <b>${a.enabled ? "每 " + a.interval + " 分钟" : "已暂停"}</b></div>
       ${ruleSummary(a)}
@@ -179,6 +179,15 @@ function initialGrant(a, available) {
   </section>`;
 }
 function walletInfo(w) {
+  if (w.direct) {
+    const title = w.balance_gap > 0
+      ? `再使用 ${number(w.balance_gap)} 积分，即可满足每日任务的余额要求`
+      : "满足领取条件后，积分直接到账";
+    return `<section class="card wallet-info">
+      ${icon("gift")}<div><h3>${title}</h3><p>领取条件　${h(w.conditions)}</p></div>
+      <a href="${link}#wallet-history" target="_blank" rel="noreferrer">额度明细 ${icon("ext")}</a>
+    </section>`;
+  }
   const next = w.next_amount ? `下一笔 ${h(w.next_amount)} 积分${w.next_expiry ? " · " + h(w.next_expiry) : ""}` : "";
   return `<section class="card wallet-info">
     ${icon("gift")}<div>
@@ -198,7 +207,7 @@ function board(a) {
   const tasks = s.tasks.filter((t) => category === "all" || category === t.category);
   const available = a.state === "online" && !a.busy && !sending;
   const count = s.tasks.filter((t) => t.can_claim).length;
-  const meterStatus = w ? "自动续领" + renewalStatus(w) : s.initial
+  const meterStatus = w?.direct ? "直接到账" : w ? "自动续领" + renewalStatus(w) : s.initial
     ? "任务尚未解锁"
     : q.met ? "已达阈值" : q.gap ? "还差 " + number(q.gap) + " 积分" : q.met === false ? "未达阈值" : "精度不足";
   const result = `<div class="summary">
@@ -206,7 +215,7 @@ function board(a) {
       <div class="between"><h3>额度使用率</h3><span class="chip ${(w ? w.auto_renew : q.met && !s.initial) ? "ok" : ""}">${meterStatus}</span></div>
       <div class="rate">${q.mode === "rounded" ? "≈ " : ""}${h(rate)}<span>%</span></div>
       <div class="track"><div class="progress"></div><div class="tick"></div></div>
-      ${w ? `<div class="between"><small>当前可用 ${h(w.available || "—")}</small><small>待发放 ${h(w.pending || "—")}</small></div>`
+      ${w ? `<div class="between"><small>当前可用 ${h(w.available || "—")}</small><small>${w.direct ? "席位已用 " + h(w.seat_used || "—") : "待发放 " + h(w.pending || "—")}</small></div>`
         : `<div class="between"><small>${q.used !== null && q.total !== null ? "已用 " + number(q.used) + " / " + number(q.total) : q.mode === "rounded" ? "官网显示值" : "未获取用量明细"}</small><small>任务阈值 ${threshold(a)}%</small></div>`}
     </section>
     <section class="card stat"><h3>任务概况</h3><div class="two"><div><small>已完成</small>
@@ -232,7 +241,7 @@ function board(a) {
     const bar = $(".progress");
     if (bar) {
       bar.style.width = Math.min(100, Math.max(0, Number(q.rate) || 0)) + "%";
-      $(".tick").hidden = !!w && q.site_threshold == null;
+      $(".tick").hidden = !!w && !q.site_threshold;
       $(".tick").style.left = (w ? q.site_threshold : threshold(a)) + "%";
     }
   });
@@ -253,11 +262,13 @@ function taskRow(t, available, snapshot) {
     ? checkin ? "已签到" : "已领取"
     : t.guarded
       ? "待核实"
-      : t.done === true
-        ? "已完成"
-        : t.done === false
-          ? "待完成"
-          : "待核验";
+      : checkin && snapshot.wallet.direct
+        ? "未签到"
+        : t.done === true
+          ? "已完成"
+          : t.done === false
+            ? "待完成"
+            : "待核验";
   const hasReason = t.reason && t.reason !== snapshot.quota.reason && !t.claimed && (!snapshot.initial || t.guarded);
   const text = hasReason ? t.reason : checkin && t.claimed ? "今日已签到" : t.description || t.status;
   return `<article class="task"><span class="taskicon ${t.category}">${icon(ico)}</span>
@@ -273,14 +284,17 @@ function taskRow(t, available, snapshot) {
 
 const checked = (flag) => (flag ? "checked" : "");
 function options(a = {}) {
-  const wallet = !a.snapshot || a.snapshot.wallet;
+  const legacy = a.snapshot && !a.snapshot.wallet;
+  const rules = a.snapshot?.wallet && !a.snapshot.wallet.direct
+    ? "同步时会开启官网自动续领。签到和已完成任务可直接领取，积分按官网规则排队发放。"
+    : "助手按官网的领取条件和任务状态判断能否领取。积分到账后，余额变化可能影响下一笔领取。";
   return `<label>账号备注<input name="label" maxlength="32" value="${h(a.label)}" placeholder="选填，例如实验室"></label>
-    ${wallet ? `<p>同步时会开启官网自动续领。签到和已完成任务可直接领取，积分按官网规则排队发放。</p>` : `
+    ${!legacy ? `<p>${rules}</p>` : `
     <label class="check switch"><span>跟随官网阈值<small>读取失败时用自定值，始终遵守官网门槛</small></span><input name="follow_site" type="checkbox" ${checked(a.follow_site ?? true)}></label>
     <div class="two">
       <label>自定阈值（%）<input name="threshold" type="number" min="0" max="100" step="0.01" required value="${a.threshold ?? 85}"></label>`}
       <label>间隔（分钟）<input name="interval" type="number" min="1" max="1440" step="1" required value="${a.interval ?? 15}"></label>
-    ${wallet ? "" : "</div>"}
+    ${legacy ? "</div>" : ""}
     <label class="check switch"><span>定时检查<small>开启后，「立即同步」也会按规则领取。关闭后不自动签到或领取任务。</small></span><input name="enabled" type="checkbox" ${checked(a.enabled ?? true)}></label>
     <section class="claim-options" aria-labelledby="claim-title">
       <div><h3 id="claim-title">自动领取</h3>
@@ -577,10 +591,14 @@ document.addEventListener("click", (e) => {
     case "claim": {
       const t = a.snapshot.tasks.find((x) => x.id === value);
       if (!t || !t.can_claim) return;
+      const payout = a.snapshot.wallet?.direct
+        ? "领取成功后积分直接到账，可用额度增加可能影响其他任务的领取。"
+        : a.snapshot.wallet ? "积分领取后可能先进入待发放队列，满足官网续领条件后按顺序到账。"
+          : "提交前会重新检查任务和实际用量。领取后，额度使用率可能下降，影响其他任务的领取。";
       modal(
         "确认领取",
         `<p>${h(a.username)} · ${cats[t.category]}任务</p><h3>${h(t.title)}　<span class="reward">${h(t.amount)}</span></h3>
-        <p>${t.id === "checkin" ? "此操作将同时完成今日签到。" : t.category === "invite" ? "悬赏可能分次发放，本次实际额度以官网为准。" : ""}${a.snapshot.wallet ? "积分领取后可能先进入待发放队列，满足官网续领条件后按顺序到账。" : "提交前会重新检查任务和实际用量。领取后，额度使用率可能下降，影响其他任务的领取。"}</p>`,
+        <p>${t.id === "checkin" ? "此操作将同时完成今日签到。" : t.category === "invite" ? "悬赏可能分次发放，本次实际额度以官网为准。" : ""}${payout}</p>`,
         "确认领取",
         () => act("claim", { task: t.id, period: t.period }),
       );
